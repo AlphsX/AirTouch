@@ -1,0 +1,15 @@
+# AirMouse Dependencies
+# Latest stable versions as of January 2026
+
+# Computer vision and webcam capture
+opencv-python>=4.10.0
+
+# Hand tracking (Google MediaPipe)
+# Note: Requires Python 3.9-3.12 (doesn't support 3.13 yet)
+mediapipe>=0.10.31
+
+# Mouse control (cross-platform)
+pynput>=1.8.1
+
+# macOS screen resolution detection (usually pre-installed)
+# pyobjc-framework-Cocoa>=10.0
