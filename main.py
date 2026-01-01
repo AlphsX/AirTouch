@@ -63,33 +63,43 @@ CAMERA_INDEX = 0           # Default webcam
 CAMERA_WIDTH = 640         # Good balance of speed vs detection quality
 CAMERA_HEIGHT = 480
 
-# MediaPipe Hand Landmarker settings (tuned for reliability)
+# MediaPipe Hand Landmarker settings (tuned for fast movement tracking)
 MODEL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 
                           "hand_landmarker.task")
 NUM_HANDS = 1              # Single hand for performance
-MIN_DETECTION_CONFIDENCE = 0.7
-MIN_PRESENCE_CONFIDENCE = 0.7
-MIN_TRACKING_CONFIDENCE = 0.7
+MIN_DETECTION_CONFIDENCE = 0.6   # Slightly lower for faster detection
+MIN_PRESENCE_CONFIDENCE = 0.6    # Allow presence during fast motion
+MIN_TRACKING_CONFIDENCE = 0.5    # Lower to prevent tracking loss on fast movement
 
 # Frame reduction: ignore this percentage of camera borders
-BORDER_FRACTION = 0.20     # 20% border = center 60% is active region
+BORDER_FRACTION = 0.15     # Reduced to 15% for larger active area
 
 # Dead zone: minimum cursor movement to apply (pixels)
-DEAD_ZONE_PIXELS = 3
+# Reduced from 3 to 2 for finer control (Apple-style)
+DEAD_ZONE_PIXELS = 2
 
-# One Euro Filter parameters (tuned for hand tracking)
-ONE_EURO_MIN_CUTOFF = 1.0
-ONE_EURO_BETA = 0.007
+# One Euro Filter parameters (optimized for mouse-like responsiveness)
+# - Lower min_cutoff = less jitter when hovering (but more at very low values)
+# - Higher beta = faster response to speed changes
+# Tuned based on Meta Quest and industry research
+ONE_EURO_MIN_CUTOFF = 0.3       # Smooth when still, responsive when moving
+ONE_EURO_BETA = 0.7             # Fast response to velocity changes
 ONE_EURO_D_CUTOFF = 1.0
 
-# One Euro Filter parameters for DRAGGING (more responsive)
-# Higher min_cutoff = less smoothing = more responsive
-ONE_EURO_DRAG_MIN_CUTOFF = 2.0
-ONE_EURO_DRAG_BETA = 0.01
+# One Euro Filter parameters for DRAGGING (maximum responsiveness)
+ONE_EURO_DRAG_MIN_CUTOFF = 1.0  # Less smoothing during drag
+ONE_EURO_DRAG_BETA = 1.5        # Very fast response
 
 # Index finger landmark indices for cursor control
-INDEX_LANDMARKS = [5, 6, 7, 8]
-INDEX_WEIGHTS = [0.1, 0.2, 0.3, 0.4]
+# Using equal weights for stability (fingertip is jittery during fast motion)
+INDEX_LANDMARKS = [5, 6, 7, 8]  # MCP, PIP, DIP, TIP
+INDEX_WEIGHTS = [0.20, 0.25, 0.25, 0.30]  # Balanced, slightly more on tip
+
+# Position prediction for latency reduction
+PREDICTION_TIME = 0.025         # 25ms look-ahead (reduces perceived lag)
+
+# Hand loss grace period (frames to keep last position when hand briefly disappears)
+HAND_LOSS_GRACE_FRAMES = 3
 
 # -----------------------------------------------------------------------------
 # PINCH DETECTION CONFIGURATION
@@ -97,7 +107,8 @@ INDEX_WEIGHTS = [0.1, 0.2, 0.3, 0.4]
 
 # Landmark indices for pinch detection
 THUMB_TIP = 4              # Thumb fingertip
-INDEX_TIP = 8              # Index fingertip
+INDEX_TIP = 8              # Index fingertip (for left-click)
+MIDDLE_TIP = 12            # Middle fingertip (for right-click)
 INDEX_MCP = 5              # Index knuckle (for hand size normalization)
 WRIST = 0                  # Wrist landmark (for hand size normalization)
 
@@ -142,10 +153,10 @@ CLICK_COOLDOWN_TIME = 0.15    # 150ms cooldown after click
 # Target: <10% CPU on M1/M2 MacBook Air for 60+ minute sessions.
 
 # Frame processing rates
-# - Camera captures at 30 FPS, but we don't process every frame
-# - 15 FPS is enough for responsive mouse control with smoothing
-# - 5 FPS in idle mode drastically reduces CPU when no interaction
-TARGET_PROCESSING_FPS = 15    # MediaPipe processing rate when active
+# - Increased to 30 FPS for Apple Vision Pro-level smoothness
+# - Higher FPS = smoother cursor updates, more natural feel
+# - 5 FPS in idle mode still reduces CPU when no interaction
+TARGET_PROCESSING_FPS = 30    # MediaPipe processing rate when active (up from 15)
 IDLE_PROCESSING_FPS = 5       # MediaPipe processing rate when no hand
 
 # Adaptive throttling thresholds
@@ -712,6 +723,100 @@ class PinchDetector:
         return mid_x, mid_y
 
 
+class RightClickDetector:
+    """Simple detector for thumb + middle finger pinch → right-click.
+    
+    Quick pinch with middle finger triggers right-click (context menu).
+    No drag support - just tap detection.
+    """
+    
+    def __init__(
+        self,
+        pinch_threshold: float = PINCH_THRESHOLD,
+        release_threshold: float = RELEASE_THRESHOLD,
+        cooldown_time: float = CLICK_COOLDOWN_TIME
+    ):
+        self.pinch_threshold = pinch_threshold
+        self.release_threshold = release_threshold
+        self.cooldown_time = cooldown_time
+        
+        self._is_pinching = False
+        self._was_pinching = False
+        self._pinch_start_time: Optional[float] = None
+        self._cooldown_until: Optional[float] = None
+    
+    def reset(self):
+        """Reset state when hand is lost."""
+        self._is_pinching = False
+        self._was_pinching = False
+        self._pinch_start_time = None
+    
+    def _calculate_hand_size(self, landmarks: List) -> float:
+        """Calculate hand size for normalization."""
+        wrist = landmarks[WRIST]
+        index_mcp = landmarks[INDEX_MCP]
+        
+        dx = index_mcp.x - wrist.x
+        dy = index_mcp.y - wrist.y
+        dz = (index_mcp.z - wrist.z) if hasattr(wrist, 'z') else 0
+        
+        return math.sqrt(dx*dx + dy*dy + dz*dz)
+    
+    def _calculate_middle_pinch_distance(self, landmarks: List) -> float:
+        """Calculate normalized distance between thumb and MIDDLE fingertips."""
+        thumb = landmarks[THUMB_TIP]
+        middle = landmarks[MIDDLE_TIP]
+        
+        dx = middle.x - thumb.x
+        dy = middle.y - thumb.y
+        dz = (middle.z - thumb.z) if hasattr(thumb, 'z') else 0
+        raw_distance = math.sqrt(dx*dx + dy*dy + dz*dz)
+        
+        hand_size = self._calculate_hand_size(landmarks)
+        if hand_size < 0.01:
+            hand_size = 0.01
+        
+        return raw_distance / hand_size
+    
+    def update(self, landmarks: Optional[List], current_time: float) -> bool:
+        """Update state and return True if right-click should be triggered.
+        
+        Returns:
+            True if right-click should be performed, False otherwise.
+        """
+        if landmarks is None:
+            self.reset()
+            return False
+        
+        # Check cooldown
+        if self._cooldown_until is not None and current_time < self._cooldown_until:
+            return False
+        
+        # Calculate distance
+        norm_dist = self._calculate_middle_pinch_distance(landmarks)
+        self._is_pinching = norm_dist < self.pinch_threshold
+        is_released = norm_dist > self.release_threshold
+        
+        # Edge detection: pinch started
+        pinch_started = self._is_pinching and not self._was_pinching
+        
+        # Track state
+        should_click = False
+        
+        if pinch_started:
+            self._pinch_start_time = current_time
+        elif self._was_pinching and is_released and self._pinch_start_time is not None:
+            # Released after pinch - check if it was a quick tap
+            pinch_duration = current_time - self._pinch_start_time
+            if TAP_MIN_DURATION <= pinch_duration <= TAP_MAX_DURATION:
+                should_click = True
+                self._cooldown_until = current_time + self.cooldown_time
+            self._pinch_start_time = None
+        
+        self._was_pinching = self._is_pinching
+        return should_click
+
+
 # =============================================================================
 # ONE EURO FILTER IMPLEMENTATION
 # =============================================================================
@@ -817,7 +922,7 @@ class OneEuroFilter:
 
 
 class OneEuroFilter2D:
-    """Two-dimensional One Euro Filter for (x, y) coordinates."""
+    """Two-dimensional One Euro Filter with position prediction for (x, y) coordinates."""
     
     def __init__(
         self, 
@@ -829,11 +934,23 @@ class OneEuroFilter2D:
         self._filter_y = OneEuroFilter(min_cutoff, beta, d_cutoff)
         self._default_min_cutoff = min_cutoff
         self._default_beta = beta
+        
+        # Velocity tracking for position prediction
+        self._prev_x: Optional[float] = None
+        self._prev_y: Optional[float] = None
+        self._prev_time: Optional[float] = None
+        self._velocity_x: float = 0.0
+        self._velocity_y: float = 0.0
     
     def reset(self):
         """Clear filter state."""
         self._filter_x.reset()
         self._filter_y.reset()
+        self._prev_x = None
+        self._prev_y = None
+        self._prev_time = None
+        self._velocity_x = 0.0
+        self._velocity_y = 0.0
     
     def set_drag_mode(self, drag_mode: bool):
         """Switch between normal and drag smoothing parameters.
@@ -859,10 +976,31 @@ class OneEuroFilter2D:
         y: float, 
         timestamp: Optional[float] = None
     ) -> Tuple[float, float]:
-        """Filter 2D coordinates."""
+        """Filter 2D coordinates with position prediction."""
+        if timestamp is None:
+            timestamp = time.time()
+        
+        # Apply One Euro Filter
         fx = self._filter_x.filter(x, timestamp)
         fy = self._filter_y.filter(y, timestamp)
-        return (fx, fy)
+        
+        # Update velocity estimate (smoothed)
+        if self._prev_x is not None and self._prev_time is not None:
+            dt = timestamp - self._prev_time
+            if dt > 0.001:
+                alpha = 0.3  # Velocity smoothing
+                inst_vx = (fx - self._prev_x) / dt
+                inst_vy = (fy - self._prev_y) / dt
+                self._velocity_x = alpha * inst_vx + (1 - alpha) * self._velocity_x
+                self._velocity_y = alpha * inst_vy + (1 - alpha) * self._velocity_y
+        
+        self._prev_x, self._prev_y, self._prev_time = fx, fy, timestamp
+        
+        # Position prediction (reduces perceived latency)
+        predicted_x = max(0.0, min(1.0, fx + self._velocity_x * PREDICTION_TIME))
+        predicted_y = max(0.0, min(1.0, fy + self._velocity_y * PREDICTION_TIME))
+        
+        return (predicted_x, predicted_y)
 
 
 # =============================================================================
@@ -1058,6 +1196,29 @@ class CursorController:
         """Perform a single left click (down + up)."""
         self.mouse.click(Button.left, 1)
     
+    def scroll(self, dx: float, dy: float):
+        """Scroll by delta amount.
+        
+        Uses pynput scroll: positive dy = scroll down, negative dy = scroll up
+        We invert dy so that dragging up scrolls up (natural scrolling).
+        
+        Args:
+            dx: Horizontal scroll delta (positive = scroll right)
+            dy: Vertical scroll delta (positive = scroll up, after inversion)
+        """
+        # Convert normalized movement to scroll units
+        # Scale factor determines scroll sensitivity
+        scroll_sensitivity = 3.0
+        scroll_dx = int(dx * scroll_sensitivity)
+        scroll_dy = int(-dy * scroll_sensitivity)  # Invert for natural scrolling
+        
+        if scroll_dx != 0 or scroll_dy != 0:
+            self.mouse.scroll(scroll_dx, scroll_dy)
+    
+    def right_click(self):
+        """Perform a single right click (for context menu)."""
+        self.mouse.click(Button.right, 1)
+    
     @property
     def is_button_down(self) -> bool:
         """Whether mouse button is currently pressed."""
@@ -1219,6 +1380,13 @@ def main():
         hold_threshold=HOLD_THRESHOLD
     )
     
+    print("Initializing right-click detector...")
+    right_click_detector = RightClickDetector(
+        pinch_threshold=PINCH_THRESHOLD,
+        release_threshold=RELEASE_THRESHOLD,
+        cooldown_time=CLICK_COOLDOWN_TIME
+    )
+    
     # Initialize performance management
     print("Initializing adaptive throttler...")
     throttler = AdaptiveThrottler(
@@ -1243,6 +1411,7 @@ def main():
     hand_detected = False
     filtered_x, filtered_y = 0.5, 0.5
     click_count = 0
+    right_click_count = 0
     drag_count = 0
     was_dragging = False
     was_idle = False
@@ -1293,6 +1462,12 @@ def main():
                 # FIX 1: Update pinch detector ONLY when we have fresh data
                 # This prevents timing logic from advancing on stale landmarks
                 action = pinch_detector.update(landmarks, current_time)
+                
+                # Check for right-click (thumb + middle finger)
+                if right_click_detector.update(landmarks, current_time):
+                    cursor.right_click()
+                    right_click_count += 1
+                    print(f"Right-click #{right_click_count}")
             else:
                 # Reuse cached results from last processed frame
                 pointer = last_pointer
@@ -1346,11 +1521,43 @@ def main():
                 # Map to screen coordinates
                 screen_x, screen_y = coord_mapper.map(filtered_x, filtered_y)
                 
-                # Move cursor:
-                # - During DRAGGING: always move (need to follow finger)
-                # - Otherwise: move unless frozen
-                if is_dragging or not pinch_detector.should_freeze_cursor:
+                # Cursor behavior depends on state:
+                # - DRAGGING + vertical movement: Scroll (for scrolling pages)
+                # - DRAGGING + horizontal movement: Mouse drag (for text selection)
+                # - Otherwise: Move cursor unless frozen
+                if is_dragging:
+                    # Calculate delta from position change
+                    if hasattr(cursor, '_scroll_prev_x') and cursor._scroll_prev_x is not None:
+                        delta_x = filtered_x - cursor._scroll_prev_x
+                        delta_y = filtered_y - cursor._scroll_prev_y
+                        
+                        # Scale to screen units
+                        pixel_dx = delta_x * coord_mapper.screen_w
+                        pixel_dy = delta_y * coord_mapper.screen_h
+                        
+                        # Detect primary direction
+                        is_primarily_horizontal = abs(pixel_dx) > abs(pixel_dy) * 1.5
+                        
+                        if is_primarily_horizontal:
+                            # Horizontal drag = mouse drag (for text selection, window resize)
+                            # Hold button down and move cursor
+                            if not cursor.is_button_down:
+                                cursor.mouse_down()
+                            cursor.move_to(screen_x, screen_y)
+                        else:
+                            # Vertical movement = scroll
+                            # Release button if it was down
+                            if cursor.is_button_down:
+                                cursor.mouse_up()
+                            cursor.scroll(pixel_dx, pixel_dy)
+                    
+                    cursor._scroll_prev_x = filtered_x
+                    cursor._scroll_prev_y = filtered_y
+                elif not pinch_detector.should_freeze_cursor:
                     cursor.move_to(screen_x, screen_y)
+                    # Reset scroll tracking when not dragging
+                    cursor._scroll_prev_x = None
+                    cursor._scroll_prev_y = None
                 
                 if not hand_detected:
                     print("Hand detected - cursor control active")

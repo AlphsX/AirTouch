@@ -118,19 +118,35 @@ struct MenuBarView: View {
     }
     
     private var permissionSection: some View {
-        Group {
-            Text("⚠️ Accessibility Permission Required")
+        VStack(alignment: .leading, spacing: 8) {
+            // Clear, calm explanation
+            Text("Permission Needed")
                 .font(.caption)
+                .fontWeight(.medium)
                 .foregroundColor(.orange)
             
-            Button("Open System Settings...") {
-                appState.openAccessibilitySettings()
-            }
+            Text("AirMouse needs permission to move the cursor on your behalf. This is a macOS security feature.")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             
-            Button("Check Permission") {
-                appState.checkAccessibilityPermission()
+            // Action buttons
+            HStack(spacing: 8) {
+                Button("Open Settings") {
+                    appState.openAccessibilitySettings()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                
+                Button("Recheck") {
+                    appState.checkAccessibilityPermission()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
+            .padding(.top, 4)
         }
+        .padding(.vertical, 4)
     }
 }
 
@@ -187,6 +203,10 @@ class AppState: ObservableObject {
         // Set up termination handler
         setupTerminationHandler()
         
+        // Set up foreground observer to re-check permission when app activates
+        // This handles the case where user returns from System Settings
+        setupForegroundObserver()
+        
         // Check if first run
         checkFirstRun()
     }
@@ -194,11 +214,18 @@ class AppState: ObservableObject {
     // MARK: Public Methods
     
     /// Check if accessibility permission is granted
+    /// Also handles permission revocation by stopping the engine
     func checkAccessibilityPermission() {
+        let wasGranted = hasAccessibilityPermission
         hasAccessibilityPermission = AXIsProcessTrusted()
         
         if hasAccessibilityPermission {
             clearError()
+        } else if wasGranted && isRunning {
+            // Permission was revoked while running - stop immediately
+            stopEngine()
+            isEnabled = false
+            setError("Permission was revoked. Please re-enable in System Settings.")
         }
     }
     
@@ -367,6 +394,20 @@ class AppState: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.stopEngine()
+            }
+        }
+    }
+    
+    /// Re-check permission when app returns to foreground
+    /// Handles the case where user grants permission in System Settings
+    private func setupForegroundObserver() {
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.checkAccessibilityPermission()
             }
         }
     }
