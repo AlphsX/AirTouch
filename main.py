@@ -110,8 +110,17 @@ RELEASE_THRESHOLD = 0.25   # Distance above this = released (hysteresis)
 # -----------------------------------------------------------------------------
 
 # Click timing
-PINCH_DEBOUNCE_TIME = 0.06    # 60ms - pinch must be stable before action
+# PINCH_DEBOUNCE_TIME: Reduced to 30ms to catch quick taps.
+# At 15 FPS (66.7ms/frame), 60ms debounce was filtering valid quick taps.
+# 30ms still filters tracking noise while allowing 50-80ms human taps.
+PINCH_DEBOUNCE_TIME = 0.03    # 30ms - catch quick taps
 CURSOR_FREEZE_TIME = 0.10     # 100ms - freeze cursor after click for accuracy
+
+# Tap window validation (based on Apple Vision Pro / Meta Quest research)
+# - Taps shorter than 20ms are likely tracking noise
+# - Taps longer than 350ms are likely intended as drags
+TAP_MIN_DURATION = 0.02       # 20ms - minimum for intentional tap
+TAP_MAX_DURATION = 0.35       # 350ms - maximum before drag intent
 
 # Drag timing
 # HOLD_THRESHOLD: Time after click before drag starts
@@ -120,6 +129,11 @@ CURSOR_FREEZE_TIME = 0.10     # 100ms - freeze cursor after click for accuracy
 # - Too long (> 600ms): Frustrating delay before drag starts
 # 400ms is a good balance - slightly longer than a "deliberate" click hold
 HOLD_THRESHOLD = 0.40         # 400ms - pinch held this long = start drag
+
+# Click cooldown
+# After a click completes, ignore pinch detection for this duration
+# Prevents double-clicks from bouncy finger release
+CLICK_COOLDOWN_TIME = 0.15    # 150ms cooldown after click
 
 # -----------------------------------------------------------------------------
 # PERFORMANCE TUNING (Thermal-aware adaptive throttling)
@@ -474,6 +488,12 @@ class PinchDetector:
         self._hold_start_time: Optional[float] = None    # When debounce passed (mouse down)
         self._release_time: Optional[float] = None       # When click completed
         
+        # Cooldown (Fix 2: Prevent double-clicks)
+        self._cooldown_until: Optional[float] = None     # Ignore pinches until this time
+        
+        # Edge detection (Fix 3: Only detect pinch START)
+        self._was_pinching: bool = False                 # Previous frame's pinch state
+        
         # Drag state
         self._is_dragging = False  # True if currently in drag mode
         
@@ -538,6 +558,8 @@ class PinchDetector:
         self._pinch_start_time = None
         self._hold_start_time = None
         self._is_dragging = False
+        self._was_pinching = False  # Reset edge detection
+        # Note: Don't clear _cooldown_until - let cooldown expire naturally
         
         # Return action if we need to release mouse
         return PinchAction(mouse_up=was_dragging)
@@ -599,24 +621,44 @@ class PinchDetector:
         is_pinching = norm_dist < self.pinch_threshold
         is_released = norm_dist > self.release_threshold
         
+        # Edge detection: detect pinch START (false → true transition)
+        pinch_started = is_pinching and not self._was_pinching
+        self._was_pinching = is_pinching  # Update for next frame
+        
+        # Cooldown check: ignore new pinches during cooldown period
+        in_cooldown = (self._cooldown_until is not None and 
+                       current_time < self._cooldown_until)
+        
         # State machine transitions
         if self._state == PinchState.IDLE:
             # Hand detected, transition to HOVER
             self._state = PinchState.HOVER
         
         elif self._state == PinchState.HOVER:
-            # Waiting for pinch
-            if is_pinching:
+            # Waiting for pinch START (edge-triggered, not level-triggered)
+            # Also check cooldown to prevent rapid re-triggering
+            if pinch_started and not in_cooldown:
                 self._state = PinchState.PINCH_DOWN
                 self._pinch_start_time = current_time
         
         elif self._state == PinchState.PINCH_DOWN:
             # Pinch detected, waiting for debounce
-            if not is_pinching:
-                # Released before debounce - false positive, go back to hover
-                self._state = PinchState.HOVER
-                self._pinch_start_time = None
-            elif (current_time - self._pinch_start_time) >= self.debounce_time:
+            pinch_duration = current_time - self._pinch_start_time
+            
+            if not is_pinching or is_released:
+                # Released before debounce - but check if it was a valid quick tap!
+                # This is the KEY FIX: quick taps that complete within debounce window
+                # should still register as clicks if duration is in valid tap range.
+                if TAP_MIN_DURATION <= pinch_duration <= TAP_MAX_DURATION:
+                    # Valid quick tap! Emit click (mouse down + up together)
+                    action = PinchAction(mouse_down=True, mouse_up=True, is_click=True)
+                    self._release_time = current_time
+                    self._state = PinchState.RELEASE
+                else:
+                    # Too short (noise) or we're resuming normal flow
+                    self._state = PinchState.HOVER
+                    self._pinch_start_time = None
+            elif pinch_duration >= self.debounce_time:
                 # Debounce passed - press mouse button, enter HOLD_PENDING
                 # At this point we don't know if it's a click or drag yet
                 action = PinchAction(mouse_down=True)
@@ -625,7 +667,7 @@ class PinchDetector:
         
         elif self._state == PinchState.HOLD_PENDING:
             # Mouse button is down, waiting to see if this is click or drag
-            if not is_pinching or is_released:
+            if is_released:  # Use release threshold (hysteresis)
                 # Released before hold threshold - this was a CLICK
                 # Release mouse button immediately
                 action = PinchAction(mouse_up=True, is_click=True)
@@ -641,15 +683,17 @@ class PinchDetector:
         
         elif self._state == PinchState.DRAGGING:
             # Actively dragging - cursor follows finger
-            # Wait for release
-            if not is_pinching or is_released:
+            # Wait for release (use release threshold for hysteresis)
+            if is_released:
                 # Drag complete - release mouse button
                 action = PinchAction(mouse_up=True, is_click=False)
                 self._release_time = current_time
                 self._state = PinchState.RELEASE
         
         elif self._state == PinchState.RELEASE:
-            # Transition state - immediately go back to HOVER
+            # Transition state - set cooldown and go back to HOVER
+            # Cooldown prevents immediate re-detection of same pinch
+            self._cooldown_until = current_time + CLICK_COOLDOWN_TIME
             self._state = PinchState.HOVER
             self._pinch_start_time = None
             self._hold_start_time = None
@@ -1245,10 +1289,17 @@ def main():
                 last_landmarks = landmarks
                 
                 process_time = time.time() - process_start
+                
+                # FIX 1: Update pinch detector ONLY when we have fresh data
+                # This prevents timing logic from advancing on stale landmarks
+                action = pinch_detector.update(landmarks, current_time)
             else:
                 # Reuse cached results from last processed frame
                 pointer = last_pointer
                 landmarks = last_landmarks
+                # FIX 1: Don't update state machine on skipped frames
+                # Just return no-action to preserve timing integrity
+                action = PinchAction()
             
             # Update throttler's idle/active state based on detection
             hand_present = pointer is not None
@@ -1261,9 +1312,6 @@ def main():
                 else:
                     print(f"Exiting idle mode ({TARGET_PROCESSING_FPS} FPS)")
                 was_idle = throttler.is_idle
-            
-            # Update pinch detector state machine (always, even when reusing)
-            action = pinch_detector.update(landmarks, current_time)
             
             # Handle mouse button actions
             if action.mouse_down:
