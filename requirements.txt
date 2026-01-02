@@ -1,4 +1,4 @@
-# AirMouse Dependencies
+# AirTouch Dependencies
 # Latest stable versions as of January 2026
 
 # Computer vision and webcam capture

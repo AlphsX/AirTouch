@@ -1,5 +1,5 @@
 """
-AirMouse - Hand Tracking Cursor Control (Step 3: Movement + Click + Drag)
+AirTouch - Hand Tracking Cursor Control (Step 3: Movement + Click + Drag)
 ==========================================================================
 
 This module provides smooth cursor control, left-click, and drag & drop using 
@@ -25,7 +25,7 @@ Usage:
     python main.py
     Press 'q' in the debug window to quit.
 
-Author: AirMouse Team
+Author: AirTouch Team
 License: MIT
 """
 
@@ -78,12 +78,12 @@ BORDER_FRACTION = 0.15     # Reduced to 15% for larger active area
 # Reduced from 3 to 2 for finer control (Apple-style)
 DEAD_ZONE_PIXELS = 2
 
-# One Euro Filter parameters (optimized for mouse-like responsiveness)
-# - Lower min_cutoff = less jitter when hovering (but more at very low values)
-# - Higher beta = faster response to speed changes
-# Tuned based on Meta Quest and industry research
-ONE_EURO_MIN_CUTOFF = 0.3       # Smooth when still, responsive when moving
-ONE_EURO_BETA = 0.7             # Fast response to velocity changes
+# One Euro Filter parameters (optimized for Vision Pro-like responsiveness)
+# - Lower min_cutoff = less jitter when hovering
+# - Higher beta = MUCH faster response to speed changes
+# Increased beta for faster tracking response
+ONE_EURO_MIN_CUTOFF = 0.25      # Slightly lower for smoothness
+ONE_EURO_BETA = 0.9             # Increased from 0.7 for faster response
 ONE_EURO_D_CUTOFF = 1.0
 
 # One Euro Filter parameters for DRAGGING (maximum responsiveness)
@@ -96,7 +96,7 @@ INDEX_LANDMARKS = [5, 6, 7, 8]  # MCP, PIP, DIP, TIP
 INDEX_WEIGHTS = [0.20, 0.25, 0.25, 0.30]  # Balanced, slightly more on tip
 
 # Position prediction for latency reduction
-PREDICTION_TIME = 0.025         # 25ms look-ahead (reduces perceived lag)
+PREDICTION_TIME = 0.030         # 30ms look-ahead (increased for faster feel)
 
 # Hand loss grace period (frames to keep last position when hand briefly disappears)
 HAND_LOSS_GRACE_FRAMES = 3
@@ -113,8 +113,10 @@ INDEX_MCP = 5              # Index knuckle (for hand size normalization)
 WRIST = 0                  # Wrist landmark (for hand size normalization)
 
 # Pinch thresholds (normalized by hand size)
-PINCH_THRESHOLD = 0.18     # Distance below this = pinching
-RELEASE_THRESHOLD = 0.25   # Distance above this = released (hysteresis)
+# Stricter threshold to prevent cross-detection
+PINCH_THRESHOLD = 0.15     # Reduced from 0.18 - requires closer pinch
+RELEASE_THRESHOLD = 0.22   # Reduced from 0.25 for tighter hysteresis
+GUARD_THRESHOLD = 0.30     # Increased from 0.22 - allows right-click when index naturally near
 
 # -----------------------------------------------------------------------------
 # TIMING PARAMETERS
@@ -129,17 +131,18 @@ CURSOR_FREEZE_TIME = 0.10     # 100ms - freeze cursor after click for accuracy
 
 # Tap window validation (based on Apple Vision Pro / Meta Quest research)
 # - Taps shorter than 20ms are likely tracking noise
-# - Taps longer than 350ms are likely intended as drags
+# - Taps longer than 250ms are likely intended as holds
+# Clear separation: TAP < 250ms, HOLD > 500ms (250ms gap for distinction)
 TAP_MIN_DURATION = 0.02       # 20ms - minimum for intentional tap
-TAP_MAX_DURATION = 0.35       # 350ms - maximum before drag intent
+TAP_MAX_DURATION = 0.25       # 250ms - reduced from 350ms for clearer tap
 
 # Drag timing
-# HOLD_THRESHOLD: Time after click before drag starts
+# HOLD_THRESHOLD: Time after pinch before drag starts
 # This is critical for distinguishing click from drag:
-# - Too short (< 300ms): Accidental drags during normal clicks
-# - Too long (> 600ms): Frustrating delay before drag starts
-# 400ms is a good balance - slightly longer than a "deliberate" click hold
-HOLD_THRESHOLD = 0.40         # 400ms - pinch held this long = start drag
+# - Too short (< 400ms): Accidental drags during slow clicks
+# - Too long (> 700ms): Frustrating delay before drag starts
+# 500ms with 250ms tap window = clear 250ms gap between tap and hold
+HOLD_THRESHOLD = 0.50         # 500ms - increased for deliberate hold intent
 
 # Click cooldown
 # After a click completes, ignore pinch detection for this duration
@@ -153,10 +156,10 @@ CLICK_COOLDOWN_TIME = 0.15    # 150ms cooldown after click
 # Target: <10% CPU on M1/M2 MacBook Air for 60+ minute sessions.
 
 # Frame processing rates
-# - Increased to 30 FPS for Apple Vision Pro-level smoothness
+# - Increased to 45 FPS for Vision Pro-level smoothness
 # - Higher FPS = smoother cursor updates, more natural feel
-# - 5 FPS in idle mode still reduces CPU when no interaction
-TARGET_PROCESSING_FPS = 30    # MediaPipe processing rate when active (up from 15)
+# 45 FPS provides excellent response without excessive CPU
+TARGET_PROCESSING_FPS = 45    # Increased from 30 for smoother tracking
 IDLE_PROCESSING_FPS = 5       # MediaPipe processing rate when no hand
 
 # Adaptive throttling thresholds
@@ -781,6 +784,8 @@ class RightClickDetector:
     def update(self, landmarks: Optional[List], current_time: float) -> bool:
         """Update state and return True if right-click should be triggered.
         
+        Uses same debounce logic as PinchDetector for reliable detection.
+        
         Returns:
             True if right-click should be performed, False otherwise.
         """
@@ -794,27 +799,70 @@ class RightClickDetector:
         
         # Calculate distance
         norm_dist = self._calculate_middle_pinch_distance(landmarks)
-        self._is_pinching = norm_dist < self.pinch_threshold
+        self._last_distance = norm_dist
+        
+        is_pinching = norm_dist < self.pinch_threshold
         is_released = norm_dist > self.release_threshold
         
-        # Edge detection: pinch started
-        pinch_started = self._is_pinching and not self._was_pinching
+        # Edge detection
+        pinch_started = is_pinching and not self._was_pinching
+        pinch_ended = not is_pinching and self._was_pinching
         
-        # Track state
         should_click = False
         
-        if pinch_started:
-            self._pinch_start_time = current_time
-        elif self._was_pinching and is_released and self._pinch_start_time is not None:
-            # Released after pinch - check if it was a quick tap
-            pinch_duration = current_time - self._pinch_start_time
-            if TAP_MIN_DURATION <= pinch_duration <= TAP_MAX_DURATION:
-                should_click = True
-                self._cooldown_until = current_time + self.cooldown_time
-            self._pinch_start_time = None
+        # State machine similar to PinchDetector
+        if not hasattr(self, '_state'):
+            self._state = 'IDLE'
         
-        self._was_pinching = self._is_pinching
+        if self._state == 'IDLE':
+            if pinch_started:
+                self._pinch_start_time = current_time
+                self._state = 'PINCH_DOWN'
+        
+        elif self._state == 'PINCH_DOWN':
+            # Debounce phase
+            time_in_pinch = current_time - self._pinch_start_time if self._pinch_start_time else 0
+            
+            if is_released:
+                # Released during debounce - check if was valid quick tap
+                pinch_duration = time_in_pinch
+                if TAP_MIN_DURATION <= pinch_duration <= TAP_MAX_DURATION:
+                    should_click = True
+                    self._cooldown_until = current_time + self.cooldown_time
+                self._pinch_start_time = None
+                self._state = 'IDLE'
+            elif time_in_pinch >= PINCH_DEBOUNCE_TIME:
+                # Debounce passed - confirmed pinch
+                self._state = 'CONFIRMED'
+        
+        elif self._state == 'CONFIRMED':
+            if is_released:
+                # Released after confirmed pinch
+                pinch_duration = (current_time - self._pinch_start_time) if self._pinch_start_time else 0
+                if TAP_MIN_DURATION <= pinch_duration <= TAP_MAX_DURATION:
+                    should_click = True
+                    self._cooldown_until = current_time + self.cooldown_time
+                self._pinch_start_time = None
+                self._state = 'IDLE'
+        
+        self._was_pinching = is_pinching
+        self._is_pinching = is_pinching
         return should_click
+    
+    def get_middle_pinch_midpoint(self, landmarks: List) -> Tuple[float, float]:
+        """Get the midpoint between thumb and MIDDLE finger tips (for debug drawing)."""
+        thumb = landmarks[THUMB_TIP]
+        middle = landmarks[MIDDLE_TIP]
+        
+        mid_x = (thumb.x + middle.x) / 2
+        mid_y = (thumb.y + middle.y) / 2
+        
+        return mid_x, mid_y
+    
+    @property
+    def is_pinching(self) -> bool:
+        """Whether currently pinching (for visualization)."""
+        return self._is_pinching
 
 
 # =============================================================================
@@ -1193,31 +1241,127 @@ class CursorController:
             self._is_button_down = False
     
     def click(self):
-        """Perform a single left click (down + up)."""
-        self.mouse.click(Button.left, 1)
+        """Perform a single left click using direct CGEvent (faster than pynput).
+        
+        CGEvent provides lower latency on macOS by bypassing pynput overhead.
+        Critical: Small delay between down/up ensures apps register the click.
+        """
+        try:
+            from Quartz import (
+                CGEventCreateMouseEvent, CGEventPost, 
+                kCGEventLeftMouseDown, kCGEventLeftMouseUp,
+                kCGHIDEventTap, CGEventSetIntegerValueField,
+                kCGMouseEventClickState, CGEventSetFlags
+            )
+            from Quartz.CoreGraphics import CGPointMake
+            import time as time_module
+            
+            # Get current mouse position
+            pos = self.mouse.position
+            point = CGPointMake(float(pos[0]), float(pos[1]))
+            
+            # Create and post mouse down event
+            mouse_down = CGEventCreateMouseEvent(None, kCGEventLeftMouseDown, point, 0)
+            CGEventSetIntegerValueField(mouse_down, kCGMouseEventClickState, 1)
+            CGEventSetFlags(mouse_down, 0)  # Clear any modifier flags
+            CGEventPost(kCGHIDEventTap, mouse_down)
+            
+            # CRITICAL: Small delay for apps to register the mouse down
+            time_module.sleep(0.010)  # 10ms delay
+            
+            # Create and post mouse up event
+            mouse_up = CGEventCreateMouseEvent(None, kCGEventLeftMouseUp, point, 0)
+            CGEventSetIntegerValueField(mouse_up, kCGMouseEventClickState, 1)
+            CGEventSetFlags(mouse_up, 0)  # Clear any modifier flags
+            CGEventPost(kCGHIDEventTap, mouse_up)
+            
+        except ImportError:
+            # Fallback to pynput if Quartz not available
+            self.mouse.click(Button.left, 1)
     
     def scroll(self, dx: float, dy: float):
-        """Scroll by delta amount.
+        """Scroll by delta amount using direct CGEvent for smooth scrolling.
         
-        Uses pynput scroll: positive dy = scroll down, negative dy = scroll up
-        We invert dy so that dragging up scrolls up (natural scrolling).
+        Uses CGEvent for macOS native scroll feel with momentum-like behavior.
+        Natural scrolling: dragging up scrolls content up.
         
         Args:
             dx: Horizontal scroll delta (positive = scroll right)
-            dy: Vertical scroll delta (positive = scroll up, after inversion)
+            dy: Vertical scroll delta (positive = scroll up)
         """
-        # Convert normalized movement to scroll units
-        # Scale factor determines scroll sensitivity
-        scroll_sensitivity = 3.0
-        scroll_dx = int(dx * scroll_sensitivity)
-        scroll_dy = int(-dy * scroll_sensitivity)  # Invert for natural scrolling
-        
-        if scroll_dx != 0 or scroll_dy != 0:
-            self.mouse.scroll(scroll_dx, scroll_dy)
+        try:
+            from Quartz import (
+                CGEventCreateScrollWheelEvent, CGEventPost,
+                kCGScrollEventUnitPixel, kCGHIDEventTap
+            )
+            
+            # Scale sensitivity for smooth scroll feel
+            # Higher values = faster scroll, lower = more precise
+            scroll_sensitivity = 2.5
+            
+            # Apply smooth scaling with slight exponential curve for natural feel
+            # Small movements = precise, large movements = faster scroll
+            raw_dx = dx * scroll_sensitivity
+            raw_dy = -dy * scroll_sensitivity  # Invert for natural scrolling
+            
+            # Apply subtle exponential curve for responsiveness
+            sign_dx = 1 if raw_dx >= 0 else -1
+            sign_dy = 1 if raw_dy >= 0 else -1
+            scroll_dx = int(sign_dx * (abs(raw_dx) ** 1.1))
+            scroll_dy = int(sign_dy * (abs(raw_dy) ** 1.1))
+            
+            if scroll_dx != 0 or scroll_dy != 0:
+                # Use CGEvent for smoother native scroll
+                scroll_event = CGEventCreateScrollWheelEvent(
+                    None, 
+                    kCGScrollEventUnitPixel, 
+                    2,  # Number of axes
+                    scroll_dy,  # Vertical
+                    scroll_dx   # Horizontal
+                )
+                CGEventPost(kCGHIDEventTap, scroll_event)
+                
+        except ImportError:
+            # Fallback to pynput
+            scroll_sensitivity = 2.5
+            scroll_dx = int(dx * scroll_sensitivity)
+            scroll_dy = int(-dy * scroll_sensitivity)
+            if scroll_dx != 0 or scroll_dy != 0:
+                self.mouse.scroll(scroll_dx, scroll_dy)
     
     def right_click(self):
-        """Perform a single right click (for context menu)."""
-        self.mouse.click(Button.right, 1)
+        """Perform a single right click using direct CGEvent (faster than pynput).
+        
+        Critical: Small delay between down/up ensures apps register the click.
+        """
+        try:
+            from Quartz import (
+                CGEventCreateMouseEvent, CGEventPost, 
+                kCGEventRightMouseDown, kCGEventRightMouseUp,
+                kCGHIDEventTap, CGEventSetIntegerValueField,
+                kCGMouseEventClickState, CGEventSetFlags
+            )
+            from Quartz.CoreGraphics import CGPointMake
+            import time as time_module
+            
+            pos = self.mouse.position
+            point = CGPointMake(float(pos[0]), float(pos[1]))
+            
+            mouse_down = CGEventCreateMouseEvent(None, kCGEventRightMouseDown, point, 1)
+            CGEventSetIntegerValueField(mouse_down, kCGMouseEventClickState, 1)
+            CGEventSetFlags(mouse_down, 0)  # Clear any modifier flags
+            CGEventPost(kCGHIDEventTap, mouse_down)
+            
+            # CRITICAL: Small delay for apps to register the mouse down
+            time_module.sleep(0.010)  # 10ms delay
+            
+            mouse_up = CGEventCreateMouseEvent(None, kCGEventRightMouseUp, point, 1)
+            CGEventSetIntegerValueField(mouse_up, kCGMouseEventClickState, 1)
+            CGEventSetFlags(mouse_up, 0)  # Clear any modifier flags
+            CGEventPost(kCGHIDEventTap, mouse_up)
+            
+        except ImportError:
+            self.mouse.click(Button.right, 1)
     
     @property
     def is_button_down(self) -> bool:
@@ -1298,6 +1442,46 @@ def draw_pinch_indicator(
     cv2.line(frame, thumb_pt, index_pt, line_color, 2)
 
 
+def draw_middle_pinch_indicator(
+    frame: np.ndarray, 
+    landmarks: List,
+    is_pinching: bool,
+    frame_width: int, 
+    frame_height: int
+):
+    """Draw pinch indicator for MIDDLE finger (right-click).
+    
+    Colors:
+    - Cyan: Ready (not pinching)
+    - Magenta: Pinching (detecting right-click)
+    """
+    thumb = landmarks[THUMB_TIP]
+    middle = landmarks[MIDDLE_TIP]
+    
+    mid_x = int((thumb.x + middle.x) / 2 * frame_width)
+    mid_y = int((thumb.y + middle.y) / 2 * frame_height)
+    
+    # Choose color based on pinch state
+    if is_pinching:
+        color = (255, 0, 255)    # Magenta - pinching (right-click detecting)
+        radius = 15
+    else:
+        color = (255, 255, 0)    # Cyan - ready
+        radius = 8
+    
+    # Draw filled circle at pinch midpoint
+    cv2.circle(frame, (mid_x, mid_y), radius, color, -1)
+    
+    # Draw outline
+    cv2.circle(frame, (mid_x, mid_y), radius, (255, 255, 255), 2)
+    
+    # Draw line between thumb and middle finger
+    thumb_pt = (int(thumb.x * frame_width), int(thumb.y * frame_height))
+    middle_pt = (int(middle.x * frame_width), int(middle.y * frame_height))
+    line_color = color if is_pinching else (180, 180, 180)
+    cv2.line(frame, thumb_pt, middle_pt, line_color, 2)
+
+
 # =============================================================================
 # MAIN APPLICATION
 # =============================================================================
@@ -1309,7 +1493,7 @@ def main():
     Press 'q' in the debug window to quit.
     """
     print("=" * 60)
-    print("AirMouse - Hand Tracking Cursor Control + Click + Drag")
+    print("AirTouch - Hand Tracking Cursor Control + Click + Drag")
     print("=" * 60)
     print()
     print("Controls:")
@@ -1459,12 +1643,59 @@ def main():
                 
                 process_time = time.time() - process_start
                 
-                # FIX 1: Update pinch detector ONLY when we have fresh data
-                # This prevents timing logic from advancing on stale landmarks
-                action = pinch_detector.update(landmarks, current_time)
+                # GESTURE MUTUAL EXCLUSION
+                # Only allow ONE gesture at a time based on which finger is closer
+                # This prevents cross-detection when pinching one finger affects others
+                
+                action = PinchAction()  # Default: no action
+                should_check_right_click = False
+                
+                if landmarks is not None:
+                    # Calculate distances from thumb to each finger
+                    thumb = landmarks[THUMB_TIP]
+                    index = landmarks[INDEX_TIP]
+                    middle = landmarks[MIDDLE_TIP]
+                    
+                    # Hand size for normalization
+                    wrist = landmarks[WRIST]
+                    index_mcp = landmarks[INDEX_MCP]
+                    dx_h = index_mcp.x - wrist.x
+                    dy_h = index_mcp.y - wrist.y
+                    hand_size = math.sqrt(dx_h*dx_h + dy_h*dy_h)
+                    if hand_size < 0.01:
+                        hand_size = 0.01
+                    
+                    # Thumb-Index distance
+                    dx_i = index.x - thumb.x
+                    dy_i = index.y - thumb.y
+                    thumb_index_dist = math.sqrt(dx_i*dx_i + dy_i*dy_i) / hand_size
+                    
+                    # Thumb-Middle distance
+                    dx_m = middle.x - thumb.x
+                    dy_m = middle.y - thumb.y
+                    thumb_middle_dist = math.sqrt(dx_m*dx_m + dy_m*dy_m) / hand_size
+                    
+                    # MUTUAL EXCLUSION: Only allow gesture for the CLOSER finger
+                    # Also check that the OTHER finger is far enough (guard distance)
+                    if thumb_index_dist < thumb_middle_dist:
+                        # Index is closer - check for left-click
+                        if thumb_middle_dist > GUARD_THRESHOLD:
+                            # Middle finger is far enough, allow left-click
+                            action = pinch_detector.update(landmarks, current_time)
+                        else:
+                            # Both fingers too close - skip to avoid confusion
+                            pass
+                    else:
+                        # Middle is closer - check for right-click
+                        if thumb_index_dist > GUARD_THRESHOLD:
+                            # Index finger is far enough, allow right-click
+                            should_check_right_click = True
+                        else:
+                            # Both fingers too close - skip
+                            pass
                 
                 # Check for right-click (thumb + middle finger)
-                if right_click_detector.update(landmarks, current_time):
+                if should_check_right_click and right_click_detector.update(landmarks, current_time):
                     cursor.right_click()
                     right_click_count += 1
                     print(f"Right-click #{right_click_count}")
@@ -1496,7 +1727,7 @@ def main():
                 cursor.mouse_up()
                 if action.is_click:
                     click_count += 1
-                    print(f"Click #{click_count}")
+                    print(f"Left-click #{click_count}")
                 elif was_dragging:
                     drag_count += 1
                     print(f"Drag #{drag_count} complete")
@@ -1590,12 +1821,19 @@ def main():
                     py = int(filtered_y * actual_height)
                     cv2.circle(frame, (px, py), 10, (0, 0, 255), -1)
                     
-                    # Draw pinch indicator
+                    # Draw pinch indicator (left-click: thumb + index)
                     draw_pinch_indicator(
                         frame, landmarks, 
                         pinch_detector.state,
                         pinch_detector.normalized_distance,
                         pinch_detector.hold_progress,
+                        actual_width, actual_height
+                    )
+                    
+                    # Draw middle finger pinch indicator (right-click: thumb + middle)
+                    draw_middle_pinch_indicator(
+                        frame, landmarks,
+                        right_click_detector.is_pinching,
                         actual_width, actual_height
                     )
                 
@@ -1639,7 +1877,7 @@ def main():
                     cv2.putText(frame, "Hold for drag...", (10, 195),
                                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
                 
-                cv2.imshow("AirMouse Debug", frame)
+                cv2.imshow("AirTouch Debug", frame)
                 
                 if cv2.waitKey(1) & 0xFF == ord('q'):
                     print("Quit requested")
@@ -1674,7 +1912,7 @@ def main():
 def parse_args():
     """Parse command line arguments."""
     parser = argparse.ArgumentParser(
-        description="AirMouse - Hand Tracking Mouse Control",
+        description="AirTouch - Hand Tracking Mouse Control",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -1701,6 +1939,6 @@ if __name__ == "__main__":
     # Override debug window setting if headless
     if args.headless:
         SHOW_DEBUG_WINDOW = False
-        print("[AirMouse] Running in headless mode")
+        print("[AirTouch] Running in headless mode")
     
     main()

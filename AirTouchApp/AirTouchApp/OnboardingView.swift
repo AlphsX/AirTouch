@@ -161,7 +161,7 @@ struct WelcomeScreen: View {
                 .font(.system(size: 64))
                 .foregroundColor(.accentColor)
             
-            Text("Welcome to AirMouse")
+            Text("Welcome to AirTouch")
                 .font(.title)
                 .fontWeight(.semibold)
             
@@ -297,7 +297,7 @@ struct PermissionsScreen: View {
                     .font(.callout)
                     .fontWeight(.medium)
                 
-                Text("macOS protects your privacy by requiring apps to ask before controlling the cursor. AirMouse processes everything locally — we don't record or upload anything.")
+                Text("macOS protects your privacy by requiring apps to ask before controlling the cursor. AirTouch processes everything locally — we don't record or upload anything.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
@@ -428,7 +428,7 @@ struct DoneScreen: View {
                 .fontWeight(.semibold)
             
             VStack(spacing: 12) {
-                Text("AirMouse lives in your menu bar.")
+                Text("AirTouch lives in your menu bar.")
                     .font(.body)
                 
                 HStack(spacing: 8) {
@@ -449,7 +449,7 @@ struct DoneScreen: View {
                 Divider()
                     .padding(.vertical, 8)
                 
-                Text("Remember: Rest your hands whenever you need to. AirMouse is here to help, not to strain.")
+                Text("Remember: Rest your hands whenever you need to. AirTouch is here to help, not to strain.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)

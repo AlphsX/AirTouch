@@ -1,8 +1,8 @@
 /*
- * AirMouseApp - Native macOS Menu Bar Controller
+ * AirTouchApp - Native macOS Menu Bar Controller
  * ================================================
  *
- * This is the main entry point for the AirMouse menu bar application.
+ * This is the main entry point for the AirTouch menu bar application.
  * It provides a minimal, Mac-native UI to control the Python hand-tracking engine.
  *
  * Architecture:
@@ -12,7 +12,7 @@
  *
  * Features:
  *   - Menu bar icon with state indication
- *   - Toggle AirMouse on/off
+ *   - Toggle AirTouch on/off
  *   - Accessibility permission handling
  *   - Clean Python process management
  */
@@ -24,7 +24,7 @@ import ApplicationServices
 // MARK: - App Entry Point
 
 @main
-struct AirMouseApp: App {
+struct AirTouchApp: App {
     @StateObject private var appState = AppState()
     
     var body: some Scene {
@@ -38,7 +38,7 @@ struct AirMouseApp: App {
         .menuBarExtraStyle(.menu)
         
         // Onboarding window (shown on first run)
-        Window("Welcome to AirMouse", id: "onboarding") {
+        Window("Welcome to AirTouch", id: "onboarding") {
             OnboardingView(isPresented: $appState.showOnboarding, appState: appState)
         }
         .windowStyle(.hiddenTitleBar)
@@ -78,7 +78,7 @@ struct MenuBarView: View {
     
     var body: some View {
         // Toggle control
-        Toggle("Enable AirMouse", isOn: $appState.isEnabled)
+        Toggle("Enable AirTouch", isOn: $appState.isEnabled)
             .toggleStyle(.switch)
             .disabled(!appState.hasAccessibilityPermission)
         
@@ -96,7 +96,7 @@ struct MenuBarView: View {
         }
         
         // Quit
-        Button("Quit AirMouse") {
+        Button("Quit AirTouch") {
             appState.quit()
         }
         .keyboardShortcut("q")
@@ -125,7 +125,7 @@ struct MenuBarView: View {
                 .fontWeight(.medium)
                 .foregroundColor(.orange)
             
-            Text("AirMouse needs permission to move the cursor on your behalf. This is a macOS security feature.")
+            Text("AirTouch needs permission to move the cursor on your behalf. This is a macOS security feature.")
                 .font(.caption2)
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -176,7 +176,7 @@ class AppState: ObservableObject {
             if !showOnboarding {
                 // Close the onboarding window when dismissed
                 NSApplication.shared.windows
-                    .first { $0.title == "Welcome to AirMouse" }?
+                    .first { $0.title == "Welcome to AirTouch" }?
                     .close()
             }
         }
@@ -303,7 +303,7 @@ class AppState: ObservableObject {
             outputPipe = pipe
             isRunning = true
             clearError()
-            print("[AirMouse] Engine started with PID: \(process.processIdentifier)")
+            print("[AirTouch] Engine started with PID: \(process.processIdentifier)")
         } catch {
             setError("Failed to start engine: \(error.localizedDescription)")
             isEnabled = false
@@ -332,7 +332,7 @@ class AppState: ObservableObject {
             }
         }
         
-        print("[AirMouse] Engine stop requested")
+        print("[AirTouch] Engine stop requested")
     }
     
     private func handleEngineTermination(exitCode: Int32) {
@@ -348,7 +348,7 @@ class AppState: ObservableObject {
             isEnabled = false
         }
         
-        print("[AirMouse] Engine terminated with exit code: \(exitCode)")
+        print("[AirTouch] Engine terminated with exit code: \(exitCode)")
     }
     
     // MARK: Private Methods - Permission Polling
@@ -376,7 +376,7 @@ class AppState: ObservableObject {
     private func setError(_ message: String) {
         hasError = true
         errorMessage = message
-        print("[AirMouse] Error: \(message)")
+        print("[AirTouch] Error: \(message)")
     }
     
     private func clearError() {
@@ -422,7 +422,7 @@ class AppState: ObservableObject {
                 self?.showOnboarding = true
                 
                 // Open the onboarding window
-                if let window = NSApplication.shared.windows.first(where: { $0.title == "Welcome to AirMouse" }) {
+                if let window = NSApplication.shared.windows.first(where: { $0.title == "Welcome to AirTouch" }) {
                     window.makeKeyAndOrderFront(nil)
                     NSApplication.shared.activate(ignoringOtherApps: true)
                 }
@@ -484,8 +484,8 @@ class AppState: ObservableObject {
  * <true/>
  *
  * <key>NSAccessibilityUsageDescription</key>
- * <string>AirMouse needs Accessibility access to control the mouse cursor using hand tracking.</string>
+ * <string>AirTouch needs Accessibility access to control the mouse cursor using hand tracking.</string>
  *
  * <key>NSCameraUsageDescription</key>
- * <string>AirMouse uses the camera for hand tracking to control the mouse.</string>
+ * <string>AirTouch uses the camera for hand tracking to control the mouse.</string>
  */
