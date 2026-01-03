@@ -146,8 +146,13 @@ HOLD_THRESHOLD = 0.50         # 500ms - increased for deliberate hold intent
 
 # Click cooldown
 # After a click completes, ignore pinch detection for this duration
-# Prevents double-clicks from bouncy finger release
-CLICK_COOLDOWN_TIME = 0.15    # 150ms cooldown after click
+# Reduced to allow quick double-taps
+CLICK_COOLDOWN_TIME = 0.08    # 80ms cooldown (reduced for faster double-click)
+
+# Double-click detection (Vision Pro-like double-tap)
+# Two quick taps within this window = double-click
+# Increased to 500ms for easier detection
+DOUBLE_CLICK_WINDOW = 0.50    # 500ms window for double-click detection
 
 # -----------------------------------------------------------------------------
 # PERFORMANCE TUNING (Thermal-aware adaptive throttling)
@@ -1312,6 +1317,61 @@ class CursorController:
             # Fallback to pynput if Quartz not available
             self.mouse.click(Button.left, 1)
     
+    def double_click(self):
+        """Perform a double-click using direct CGEvent.
+        
+        Uses clickState=2 for second click to register as proper double-click.
+        Critical: Warp cursor first, proper timing between clicks.
+        """
+        try:
+            from Quartz import (
+                CGEventCreateMouseEvent, CGEventPost, 
+                kCGEventLeftMouseDown, kCGEventLeftMouseUp,
+                kCGHIDEventTap, CGEventSetIntegerValueField,
+                kCGMouseEventClickState, CGEventSetFlags,
+                CGWarpMouseCursorPosition
+            )
+            from Quartz.CoreGraphics import CGPointMake
+            import time as time_module
+            
+            pos = self.mouse.position
+            point = CGPointMake(float(pos[0]), float(pos[1]))
+            
+            # Warp cursor to ensure position
+            CGWarpMouseCursorPosition(point)
+            time_module.sleep(0.005)
+            
+            # First click (clickState=1)
+            down1 = CGEventCreateMouseEvent(None, kCGEventLeftMouseDown, point, 0)
+            CGEventSetIntegerValueField(down1, kCGMouseEventClickState, 1)
+            CGEventSetFlags(down1, 0)
+            CGEventPost(kCGHIDEventTap, down1)
+            time_module.sleep(0.015)
+            
+            up1 = CGEventCreateMouseEvent(None, kCGEventLeftMouseUp, point, 0)
+            CGEventSetIntegerValueField(up1, kCGMouseEventClickState, 1)
+            CGEventSetFlags(up1, 0)
+            CGEventPost(kCGHIDEventTap, up1)
+            
+            # Brief pause between clicks
+            time_module.sleep(0.030)
+            
+            # Second click (clickState=2 for double-click)
+            down2 = CGEventCreateMouseEvent(None, kCGEventLeftMouseDown, point, 0)
+            CGEventSetIntegerValueField(down2, kCGMouseEventClickState, 2)
+            CGEventSetFlags(down2, 0)
+            CGEventPost(kCGHIDEventTap, down2)
+            time_module.sleep(0.015)
+            
+            up2 = CGEventCreateMouseEvent(None, kCGEventLeftMouseUp, point, 0)
+            CGEventSetIntegerValueField(up2, kCGMouseEventClickState, 2)
+            CGEventSetFlags(up2, 0)
+            CGEventPost(kCGHIDEventTap, up2)
+            
+        except ImportError:
+            # Fallback to pynput
+            self.mouse.click(Button.left, 2)
+    
     def scroll(self, dx: float, dy: float):
         """Scroll by delta amount using direct CGEvent for smooth scrolling.
         
@@ -1635,9 +1695,11 @@ def main():
     filtered_x, filtered_y = 0.5, 0.5
     click_count = 0
     right_click_count = 0
+    double_click_count = 0
     drag_count = 0
     was_dragging = False
     was_idle = False
+    last_click_time = 0.0  # For double-click detection
     
     # Cached last landmarks for reuse when skipping frames
     last_landmarks = None
@@ -1765,11 +1827,24 @@ def main():
             if action.mouse_up:
                 cursor.mouse_up()
                 if action.is_click:
-                    click_count += 1
-                    print(f"Left-click #{click_count}")
+                    # Check for double-click: second tap within DOUBLE_CLICK_WINDOW
+                    time_since_last_click = current_time - last_click_time
+                    if time_since_last_click <= DOUBLE_CLICK_WINDOW and last_click_time > 0:
+                        # Double-click detected!
+                        cursor.double_click()
+                        double_click_count += 1
+                        print(f"Double-click #{double_click_count}")
+                        last_click_time = 0.0  # Reset to prevent triple-click
+                    else:
+                        # Single click - record time for potential double-click
+                        cursor.click()
+                        click_count += 1
+                        print(f"Left-click #{click_count}")
+                        last_click_time = current_time
                 elif was_dragging:
                     drag_count += 1
                     print(f"Drag #{drag_count} complete")
+                    last_click_time = 0.0  # Reset double-click timer after drag
             
             # Track drag state for smoothing adjustment
             is_dragging = pinch_detector.is_dragging
