@@ -67,9 +67,9 @@ CAMERA_HEIGHT = 480
 MODEL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 
                           "hand_landmarker.task")
 NUM_HANDS = 1              # Single hand for performance
-MIN_DETECTION_CONFIDENCE = 0.6   # Slightly lower for faster detection
-MIN_PRESENCE_CONFIDENCE = 0.6    # Allow presence during fast motion
-MIN_TRACKING_CONFIDENCE = 0.5    # Lower to prevent tracking loss on fast movement
+MIN_DETECTION_CONFIDENCE = 0.5   # Lowered from 0.6 for stable fast movement
+MIN_PRESENCE_CONFIDENCE = 0.5    # Lowered for stable presence during motion
+MIN_TRACKING_CONFIDENCE = 0.4    # Lowered to prevent tracking loss on fast movement
 
 # Frame reduction: ignore this percentage of camera borders
 BORDER_FRACTION = 0.15     # Reduced to 15% for larger active area
@@ -99,7 +99,7 @@ INDEX_WEIGHTS = [0.20, 0.25, 0.25, 0.30]  # Balanced, slightly more on tip
 PREDICTION_TIME = 0.030         # 30ms look-ahead (increased for faster feel)
 
 # Hand loss grace period (frames to keep last position when hand briefly disappears)
-HAND_LOSS_GRACE_FRAMES = 3
+HAND_LOSS_GRACE_FRAMES = 5      # Increased from 3 for stable fast movement
 
 # -----------------------------------------------------------------------------
 # PINCH DETECTION CONFIGURATION
@@ -113,28 +113,26 @@ INDEX_MCP = 5              # Index knuckle (for hand size normalization)
 WRIST = 0                  # Wrist landmark (for hand size normalization)
 
 # Pinch thresholds (normalized by hand size)
-# Stricter threshold to prevent cross-detection
-PINCH_THRESHOLD = 0.15     # Reduced from 0.18 - requires closer pinch
-RELEASE_THRESHOLD = 0.22   # Reduced from 0.25 for tighter hysteresis
-GUARD_THRESHOLD = 0.30     # Increased from 0.22 - allows right-click when index naturally near
+# More lenient for consistent detection
+PINCH_THRESHOLD = 0.18     # Increased from 0.15 - easier to trigger
+RELEASE_THRESHOLD = 0.25   # Increased from 0.22 for clearer release
+GUARD_THRESHOLD = 0.30     # Allows right-click when index naturally near
 
 # -----------------------------------------------------------------------------
 # TIMING PARAMETERS
 # -----------------------------------------------------------------------------
 
 # Click timing
-# PINCH_DEBOUNCE_TIME: Reduced to 30ms to catch quick taps.
-# At 15 FPS (66.7ms/frame), 60ms debounce was filtering valid quick taps.
-# 30ms still filters tracking noise while allowing 50-80ms human taps.
-PINCH_DEBOUNCE_TIME = 0.03    # 30ms - catch quick taps
-CURSOR_FREEZE_TIME = 0.10     # 100ms - freeze cursor after click for accuracy
+# PINCH_DEBOUNCE_TIME: Reduced to 15ms for instant response
+# Vision Pro-like instant tap detection
+PINCH_DEBOUNCE_TIME = 0.015   # 15ms - instant response like Vision Pro
+CURSOR_FREEZE_TIME = 0.08     # 80ms - reduced for faster feel
 
 # Tap window validation (based on Apple Vision Pro / Meta Quest research)
-# - Taps shorter than 20ms are likely tracking noise
-# - Taps longer than 250ms are likely intended as holds
-# Clear separation: TAP < 250ms, HOLD > 500ms (250ms gap for distinction)
-TAP_MIN_DURATION = 0.02       # 20ms - minimum for intentional tap
-TAP_MAX_DURATION = 0.25       # 250ms - reduced from 350ms for clearer tap
+# - Taps shorter than 10ms are likely tracking noise
+# - Taps longer than 200ms are likely intended as holds
+TAP_MIN_DURATION = 0.01       # 10ms - catches faster intentional taps
+TAP_MAX_DURATION = 0.20       # 200ms - reduced for snappier response
 
 # Drag timing
 # HOLD_THRESHOLD: Time after pinch before drag starts
@@ -159,7 +157,7 @@ CLICK_COOLDOWN_TIME = 0.15    # 150ms cooldown after click
 # - Increased to 45 FPS for Vision Pro-level smoothness
 # - Higher FPS = smoother cursor updates, more natural feel
 # 45 FPS provides excellent response without excessive CPU
-TARGET_PROCESSING_FPS = 45    # Increased from 30 for smoother tracking
+TARGET_PROCESSING_FPS = 60    # Increased to 60 for Vision Pro-like smoothness
 IDLE_PROCESSING_FPS = 5       # MediaPipe processing rate when no hand
 
 # Adaptive throttling thresholds
@@ -1124,28 +1122,56 @@ class HandTracker:
 
 def draw_landmarks_on_frame(frame: np.ndarray, landmarks: List, 
                             frame_width: int, frame_height: int):
-    """Draw hand landmarks on frame for debugging."""
+    """Draw hand landmarks on frame for debugging.
+    
+    Enhanced with interpolated points between landmarks for denser
+    visualization like Apple Vision Pro (21 landmarks + interpolation).
+    """
+    # All finger connections
     connections = [
-        (5, 6), (6, 7), (7, 8),
-        (9, 10), (10, 11), (11, 12),
-        (13, 14), (14, 15), (15, 16),
-        (17, 18), (18, 19), (19, 20),
-        (1, 2), (2, 3), (3, 4),
-        (0, 1), (0, 5), (0, 9), (0, 13), (0, 17),
+        # Thumb
+        (0, 1), (1, 2), (2, 3), (3, 4),
+        # Index
+        (0, 5), (5, 6), (6, 7), (7, 8),
+        # Middle
+        (0, 9), (9, 10), (10, 11), (11, 12),
+        # Ring  
+        (0, 13), (13, 14), (14, 15), (15, 16),
+        # Pinky
+        (0, 17), (17, 18), (18, 19), (19, 20),
+        # Palm connections
         (5, 9), (9, 13), (13, 17),
     ]
     
+    # Draw connections with interpolated midpoints
     for start_idx, end_idx in connections:
         start = landmarks[start_idx]
         end = landmarks[end_idx]
-        start_point = (int(start.x * frame_width), int(start.y * frame_height))
-        end_point = (int(end.x * frame_width), int(end.y * frame_height))
-        cv2.line(frame, start_point, end_point, (0, 255, 0), 2)
+        
+        start_x = int(start.x * frame_width)
+        start_y = int(start.y * frame_height)
+        end_x = int(end.x * frame_width)
+        end_y = int(end.y * frame_height)
+        
+        # Draw main line
+        cv2.line(frame, (start_x, start_y), (end_x, end_y), (0, 255, 0), 2)
+        
+        # Draw interpolated midpoint for denser tracking
+        mid_x = (start_x + end_x) // 2
+        mid_y = (start_y + end_y) // 2
+        cv2.circle(frame, (mid_x, mid_y), 3, (0, 200, 200), -1)  # Cyan midpoints
     
-    for landmark in landmarks:
+    # Draw main landmarks (larger, blue)
+    for i, landmark in enumerate(landmarks):
         x = int(landmark.x * frame_width)
         y = int(landmark.y * frame_height)
-        cv2.circle(frame, (x, y), 5, (255, 0, 0), -1)
+        
+        # Fingertips are larger
+        if i in [4, 8, 12, 16, 20]:
+            cv2.circle(frame, (x, y), 7, (255, 100, 0), -1)  # Orange fingertips
+            cv2.circle(frame, (x, y), 7, (255, 255, 255), 1)  # White outline
+        else:
+            cv2.circle(frame, (x, y), 5, (255, 0, 0), -1)  # Blue joints
 
 
 # =============================================================================
@@ -1244,14 +1270,15 @@ class CursorController:
         """Perform a single left click using direct CGEvent (faster than pynput).
         
         CGEvent provides lower latency on macOS by bypassing pynput overhead.
-        Critical: Small delay between down/up ensures apps register the click.
+        Critical: Warp cursor first, then delay between down/up ensures apps register.
         """
         try:
             from Quartz import (
                 CGEventCreateMouseEvent, CGEventPost, 
                 kCGEventLeftMouseDown, kCGEventLeftMouseUp,
                 kCGHIDEventTap, CGEventSetIntegerValueField,
-                kCGMouseEventClickState, CGEventSetFlags
+                kCGMouseEventClickState, CGEventSetFlags,
+                CGWarpMouseCursorPosition
             )
             from Quartz.CoreGraphics import CGPointMake
             import time as time_module
@@ -1260,14 +1287,18 @@ class CursorController:
             pos = self.mouse.position
             point = CGPointMake(float(pos[0]), float(pos[1]))
             
+            # CRITICAL: Warp cursor to ensure position is set for focused app
+            CGWarpMouseCursorPosition(point)
+            time_module.sleep(0.005)  # 5ms settle time
+            
             # Create and post mouse down event
             mouse_down = CGEventCreateMouseEvent(None, kCGEventLeftMouseDown, point, 0)
             CGEventSetIntegerValueField(mouse_down, kCGMouseEventClickState, 1)
             CGEventSetFlags(mouse_down, 0)  # Clear any modifier flags
             CGEventPost(kCGHIDEventTap, mouse_down)
             
-            # CRITICAL: Small delay for apps to register the mouse down
-            time_module.sleep(0.010)  # 10ms delay
+            # CRITICAL: Longer delay for apps to register the mouse down
+            time_module.sleep(0.020)  # 20ms delay (increased from 10ms)
             
             # Create and post mouse up event
             mouse_up = CGEventCreateMouseEvent(None, kCGEventLeftMouseUp, point, 0)
@@ -1339,7 +1370,8 @@ class CursorController:
                 CGEventCreateMouseEvent, CGEventPost, 
                 kCGEventRightMouseDown, kCGEventRightMouseUp,
                 kCGHIDEventTap, CGEventSetIntegerValueField,
-                kCGMouseEventClickState, CGEventSetFlags
+                kCGMouseEventClickState, CGEventSetFlags,
+                CGWarpMouseCursorPosition
             )
             from Quartz.CoreGraphics import CGPointMake
             import time as time_module
@@ -1347,13 +1379,17 @@ class CursorController:
             pos = self.mouse.position
             point = CGPointMake(float(pos[0]), float(pos[1]))
             
+            # CRITICAL: Warp cursor to ensure position is set for focused app
+            CGWarpMouseCursorPosition(point)
+            time_module.sleep(0.005)  # 5ms settle time
+            
             mouse_down = CGEventCreateMouseEvent(None, kCGEventRightMouseDown, point, 1)
             CGEventSetIntegerValueField(mouse_down, kCGMouseEventClickState, 1)
             CGEventSetFlags(mouse_down, 0)  # Clear any modifier flags
             CGEventPost(kCGHIDEventTap, mouse_down)
             
-            # CRITICAL: Small delay for apps to register the mouse down
-            time_module.sleep(0.010)  # 10ms delay
+            # CRITICAL: Longer delay for apps to register the mouse down
+            time_module.sleep(0.020)  # 20ms delay (increased from 10ms)
             
             mouse_up = CGEventCreateMouseEvent(None, kCGEventRightMouseUp, point, 1)
             CGEventSetIntegerValueField(mouse_up, kCGMouseEventClickState, 1)
@@ -1593,6 +1629,7 @@ def main():
     
     # Tracking state
     hand_detected = False
+    hand_loss_counter = 0  # Grace period counter - delays "Hand lost" message
     filtered_x, filtered_y = 0.5, 0.5
     click_count = 0
     right_click_count = 0
@@ -1793,8 +1830,16 @@ def main():
                 if not hand_detected:
                     print("Hand detected - cursor control active")
                     hand_detected = True
+                    hand_loss_counter = 0  # Reset grace period counter
             else:
-                if hand_detected:
+                # Hand not detected - use grace period to prevent flickering
+                hand_loss_counter += 1
+                
+                # Use last known landmarks during grace period
+                if hand_loss_counter <= HAND_LOSS_GRACE_FRAMES and last_landmarks is not None:
+                    # Continue with cached landmarks during grace period
+                    landmarks = last_landmarks
+                elif hand_detected and hand_loss_counter > HAND_LOSS_GRACE_FRAMES:
                     print("Hand lost - cursor control paused")
                     hand_detected = False
                     position_filter.reset()
