@@ -81,25 +81,27 @@ DEAD_ZONE_PIXELS = 2
 # One Euro Filter parameters (optimized for Vision Pro-like responsiveness)
 # - Lower min_cutoff = less jitter when hovering
 # - Higher beta = MUCH faster response to speed changes
-# Increased beta for faster tracking response
-ONE_EURO_MIN_CUTOFF = 0.25      # Slightly lower for smoothness
-ONE_EURO_BETA = 0.9             # Increased from 0.7 for faster response
+# Vision Pro uses Kalman filter + prediction - we use One Euro + velocity prediction
+ONE_EURO_MIN_CUTOFF = 0.20      # Lower for smoothness when slow
+ONE_EURO_BETA = 1.2             # Increased for faster response to fast movement
 ONE_EURO_D_CUTOFF = 1.0
 
 # One Euro Filter parameters for DRAGGING (maximum responsiveness)
-ONE_EURO_DRAG_MIN_CUTOFF = 1.0  # Less smoothing during drag
-ONE_EURO_DRAG_BETA = 1.5        # Very fast response
+ONE_EURO_DRAG_MIN_CUTOFF = 1.5  # Less smoothing during drag
+ONE_EURO_DRAG_BETA = 2.0        # Very fast response during drag
 
 # Index finger landmark indices for cursor control
-# Using equal weights for stability (fingertip is jittery during fast motion)
+# Using weighted blend for stability during fast motion
 INDEX_LANDMARKS = [5, 6, 7, 8]  # MCP, PIP, DIP, TIP
-INDEX_WEIGHTS = [0.20, 0.25, 0.25, 0.30]  # Balanced, slightly more on tip
+INDEX_WEIGHTS = [0.15, 0.25, 0.25, 0.35]  # More weight on fingertip for precision
 
-# Position prediction for latency reduction
-PREDICTION_TIME = 0.030         # 30ms look-ahead (increased for faster feel)
+# Position prediction for latency reduction (Vision Pro-like)
+# 50ms prediction compensates for ~3 frames of camera latency at 60 FPS
+PREDICTION_TIME = 0.050         # 50ms look-ahead (increased for Vision Pro feel)
 
 # Hand loss grace period (frames to keep last position when hand briefly disappears)
-HAND_LOSS_GRACE_FRAMES = 5      # Increased from 3 for stable fast movement
+# At 60 FPS, 8 frames = ~133ms grace period for brief tracking drops
+HAND_LOSS_GRACE_FRAMES = 8      # Increased for stable fast movement
 
 # -----------------------------------------------------------------------------
 # PINCH DETECTION CONFIGURATION
