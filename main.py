@@ -110,14 +110,22 @@ HAND_LOSS_GRACE_FRAMES = 8      # Increased for stable fast movement
 # Landmark indices for pinch detection
 THUMB_TIP = 4              # Thumb fingertip
 INDEX_TIP = 8              # Index fingertip (for left-click)
+INDEX_PIP = 6              # Index finger PIP joint
 MIDDLE_TIP = 12            # Middle fingertip (for right-click)
+MIDDLE_PIP = 10            # Middle finger PIP joint
 INDEX_MCP = 5              # Index knuckle (for hand size normalization)
 WRIST = 0                  # Wrist landmark (for hand size normalization)
 
+# Swipe gesture constants (index + middle finger together)
+# Increased threshold for easier detection - uses TIP and PIP average
+FINGER_TOGETHER_THRESHOLD = 0.20  # Increased from 0.08 - much easier to detect
+SWIPE_TRIGGER_DISTANCE = 0.12     # Reduced for easier swipe trigger
+SWIPE_COOLDOWN = 0.5              # 500ms cooldown between swipes
+
 # Pinch thresholds (normalized by hand size)
-# More lenient for consistent detection
-PINCH_THRESHOLD = 0.18     # Increased from 0.15 - easier to trigger
-RELEASE_THRESHOLD = 0.25   # Increased from 0.22 for clearer release
+# Stricter threshold so fingers must be closer to trigger
+PINCH_THRESHOLD = 0.14     # Reduced from 0.18 - requires closer pinch
+RELEASE_THRESHOLD = 0.28   # Increased for stable scroll holding
 GUARD_THRESHOLD = 0.30     # Allows right-click when index naturally near
 
 # -----------------------------------------------------------------------------
@@ -137,12 +145,10 @@ TAP_MIN_DURATION = 0.01       # 10ms - catches faster intentional taps
 TAP_MAX_DURATION = 0.20       # 200ms - reduced for snappier response
 
 # Drag timing
-# HOLD_THRESHOLD: Time after pinch before drag starts
+# HOLD_THRESHOLD: Time after pinch before drag/scroll starts
 # This is critical for distinguishing click from drag:
-# - Too short (< 400ms): Accidental drags during slow clicks
-# - Too long (> 700ms): Frustrating delay before drag starts
-# 500ms with 250ms tap window = clear 250ms gap between tap and hold
-HOLD_THRESHOLD = 0.50         # 500ms - increased for deliberate hold intent
+# Reduced to 350ms for faster scroll start (Vision Pro-like)
+HOLD_THRESHOLD = 0.35         # 350ms - reduced for faster scroll response
 
 # Click cooldown
 # After a click completes, ignore pinch detection for this duration
@@ -871,8 +877,113 @@ class RightClickDetector:
 
 
 # =============================================================================
-# ONE EURO FILTER IMPLEMENTATION
+# SWIPE DETECTOR (for app/desktop switching)
 # =============================================================================
+
+class SwipeDetector:
+    """Detects horizontal swipe gesture when index and middle fingers are together.
+    
+    Gesture: Hold index + middle fingertips close together, then swipe left/right
+    to switch between Spaces (desktops) on macOS.
+    """
+    
+    def __init__(self, 
+                 finger_threshold: float = FINGER_TOGETHER_THRESHOLD,
+                 swipe_distance: float = SWIPE_TRIGGER_DISTANCE,
+                 cooldown: float = SWIPE_COOLDOWN):
+        self.finger_threshold = finger_threshold
+        self.swipe_distance = swipe_distance
+        self.cooldown = cooldown
+        
+        self._is_gesture_active = False
+        self._gesture_start_x = None
+        self._gesture_start_time = None
+        self._last_swipe_time = 0.0
+    
+    def _fingers_together(self, landmarks: List) -> bool:
+        """Check if index and middle fingertips are close together."""
+        index_tip = landmarks[INDEX_TIP]
+        middle_tip = landmarks[MIDDLE_TIP]
+        index_pip = landmarks[INDEX_PIP]
+        middle_pip = landmarks[MIDDLE_PIP]
+        index_mcp = landmarks[INDEX_MCP]
+        wrist = landmarks[WRIST]
+        
+        # Calculate hand size for normalization
+        hand_size = math.sqrt(
+            (index_mcp.x - wrist.x)**2 + (index_mcp.y - wrist.y)**2
+        )
+        if hand_size < 0.01:
+            return False
+        
+        # Calculate distance between index and middle at BOTH tip and PIP joints
+        # Use the minimum distance for easier detection
+        tip_dist = math.sqrt(
+            (index_tip.x - middle_tip.x)**2 + (index_tip.y - middle_tip.y)**2
+        )
+        pip_dist = math.sqrt(
+            (index_pip.x - middle_pip.x)**2 + (index_pip.y - middle_pip.y)**2
+        )
+        
+        # Use minimum of tip and PIP distance for easier detection
+        finger_dist = min(tip_dist, pip_dist)
+        norm_dist = finger_dist / hand_size
+        
+        return norm_dist < self.finger_threshold
+    
+    def update(self, landmarks: Optional[List], current_time: float) -> Optional[str]:
+        """Update state and return swipe direction if triggered.
+        
+        Returns:
+            'left', 'right', or None
+        """
+        if landmarks is None:
+            self._is_gesture_active = False
+            self._gesture_start_x = None
+            return None
+        
+        # Check cooldown
+        if current_time - self._last_swipe_time < self.cooldown:
+            return None
+        
+        fingers_together = self._fingers_together(landmarks)
+        
+        if fingers_together:
+            # Get average position of index and middle fingers
+            index_tip = landmarks[INDEX_TIP]
+            middle_tip = landmarks[MIDDLE_TIP]
+            current_x = (index_tip.x + middle_tip.x) / 2
+            
+            if not self._is_gesture_active:
+                # Start new gesture
+                self._is_gesture_active = True
+                self._gesture_start_x = current_x
+                self._gesture_start_time = current_time
+                return None
+            
+            # Check for horizontal swipe
+            if self._gesture_start_x is not None:
+                delta_x = current_x - self._gesture_start_x
+                
+                if abs(delta_x) >= self.swipe_distance:
+                    self._last_swipe_time = current_time
+                    self._gesture_start_x = current_x  # Reset for continuous swiping
+                    
+                    if delta_x > 0:
+                        return 'right'
+                    else:
+                        return 'left'
+        else:
+            # Fingers separated - reset gesture
+            self._is_gesture_active = False
+            self._gesture_start_x = None
+        
+        return None
+    
+    @property
+    def is_active(self) -> bool:
+        """Whether swipe gesture is currently active."""
+        return self._is_gesture_active
 
 class LowPassFilter:
     """Simple exponential low-pass filter for real-time signal smoothing."""
@@ -1390,7 +1501,7 @@ class CursorController:
             
             # Scale sensitivity for smooth scroll feel
             # Higher values = faster scroll, lower = more precise
-            scroll_sensitivity = 2.5
+            scroll_sensitivity = 5.0
             
             # Apply smooth scaling with slight exponential curve for natural feel
             # Small movements = precise, large movements = faster scroll
@@ -1416,7 +1527,7 @@ class CursorController:
                 
         except ImportError:
             # Fallback to pynput
-            scroll_sensitivity = 2.5
+            scroll_sensitivity = 5.0
             scroll_dx = int(dx * scroll_sensitivity)
             scroll_dy = int(-dy * scroll_sensitivity)
             if scroll_dx != 0 or scroll_dy != 0:
@@ -1460,6 +1571,45 @@ class CursorController:
             
         except ImportError:
             self.mouse.click(Button.right, 1)
+    
+    def switch_space_left(self):
+        """Switch to left Space/Desktop using Control+Left Arrow.
+        
+        Uses CGEvent for reliable keyboard simulation on macOS.
+        """
+        try:
+            import subprocess
+            
+            # Use AppleScript via osascript for reliable Mission Control integration
+            # System Events keystroke is more reliable than CGEvent for hotkeys
+            script = '''
+            tell application "System Events"
+                key code 123 using control down
+            end tell
+            '''
+            subprocess.run(['osascript', '-e', script], capture_output=True)
+            
+        except Exception as e:
+            print(f"Failed to switch space left: {e}")
+    
+    def switch_space_right(self):
+        """Switch to right Space/Desktop using Control+Right Arrow.
+        
+        Uses AppleScript via osascript for reliable Mission Control integration.
+        """
+        try:
+            import subprocess
+            
+            # Use AppleScript via osascript for reliable Mission Control integration
+            script = '''
+            tell application "System Events"
+                key code 124 using control down
+            end tell
+            '''
+            subprocess.run(['osascript', '-e', script], capture_output=True)
+            
+        except Exception as e:
+            print(f"Failed to switch space right: {e}")
     
     @property
     def is_button_down(self) -> bool:
@@ -1580,6 +1730,54 @@ def draw_middle_pinch_indicator(
     cv2.line(frame, thumb_pt, middle_pt, line_color, 2)
 
 
+def draw_swipe_indicator(
+    frame: np.ndarray, 
+    landmarks: List,
+    is_active: bool,
+    frame_width: int, 
+    frame_height: int
+):
+    """Draw visual indicator for swipe gesture (index + middle finger together).
+    
+    Shows a purple indicator between index and middle fingertips when
+    they are close enough to activate swipe gesture.
+    """
+    index_tip = landmarks[INDEX_TIP]
+    middle_tip = landmarks[MIDDLE_TIP]
+    
+    # Calculate midpoint between index and middle fingertips
+    mid_x = int((index_tip.x + middle_tip.x) / 2 * frame_width)
+    mid_y = int((index_tip.y + middle_tip.y) / 2 * frame_height)
+    
+    # Calculate positions
+    index_pt = (int(index_tip.x * frame_width), int(index_tip.y * frame_height))
+    middle_pt = (int(middle_tip.x * frame_width), int(middle_tip.y * frame_height))
+    
+    if is_active:
+        # Purple indicator when fingers are together (swipe active)
+        color = (255, 0, 255)  # Purple/Magenta
+        radius = 12
+        
+        # Draw filled circle at midpoint
+        cv2.circle(frame, (mid_x, mid_y), radius, color, -1)
+        cv2.circle(frame, (mid_x, mid_y), radius, (255, 255, 255), 2)
+        
+        # Draw arrows to indicate swipe direction
+        arrow_len = 30
+        cv2.arrowedLine(frame, (mid_x - 5, mid_y), (mid_x - arrow_len, mid_y), (255, 200, 255), 2, tipLength=0.3)
+        cv2.arrowedLine(frame, (mid_x + 5, mid_y), (mid_x + arrow_len, mid_y), (255, 200, 255), 2, tipLength=0.3)
+        
+        # Draw line between index and middle
+        cv2.line(frame, index_pt, middle_pt, color, 3)
+        
+        # Label
+        cv2.putText(frame, "SWIPE", (mid_x - 25, mid_y - 20), 
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 200, 255), 2)
+    else:
+        # Light indicator when fingers are apart
+        cv2.line(frame, index_pt, middle_pt, (150, 150, 150), 1)
+
+
 # =============================================================================
 # MAIN APPLICATION
 # =============================================================================
@@ -1669,6 +1867,13 @@ def main():
         cooldown_time=CLICK_COOLDOWN_TIME
     )
     
+    print("Initializing swipe detector...")
+    swipe_detector = SwipeDetector(
+        finger_threshold=FINGER_TOGETHER_THRESHOLD,
+        swipe_distance=SWIPE_TRIGGER_DISTANCE,
+        cooldown=SWIPE_COOLDOWN
+    )
+    
     # Initialize performance management
     print("Initializing adaptive throttler...")
     throttler = AdaptiveThrottler(
@@ -1696,6 +1901,7 @@ def main():
     click_count = 0
     right_click_count = 0
     double_click_count = 0
+    swipe_count = 0
     drag_count = 0
     was_dragging = False
     was_idle = False
@@ -1800,6 +2006,17 @@ def main():
                     cursor.right_click()
                     right_click_count += 1
                     print(f"Right-click #{right_click_count}")
+                
+                # Check for swipe gesture (index + middle finger together → swipe)
+                swipe_direction = swipe_detector.update(landmarks, current_time)
+                if swipe_direction == 'left':
+                    cursor.switch_space_left()
+                    swipe_count += 1
+                    print(f"Swipe Left #{swipe_count} (Switch Desktop)")
+                elif swipe_direction == 'right':
+                    cursor.switch_space_right()
+                    swipe_count += 1
+                    print(f"Swipe Right #{swipe_count} (Switch Desktop)")
             else:
                 # Reuse cached results from last processed frame
                 pointer = last_pointer
@@ -1956,6 +2173,13 @@ def main():
                     draw_middle_pinch_indicator(
                         frame, landmarks,
                         right_click_detector.is_pinching,
+                        actual_width, actual_height
+                    )
+                    
+                    # Draw swipe indicator (index + middle finger together)
+                    draw_swipe_indicator(
+                        frame, landmarks,
+                        swipe_detector.is_active,
                         actual_width, actual_height
                     )
                 
