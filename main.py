@@ -122,6 +122,19 @@ FINGER_TOGETHER_THRESHOLD = 0.20  # Increased from 0.08 - much easier to detect
 SWIPE_TRIGGER_DISTANCE = 0.12     # Reduced for easier swipe trigger
 SWIPE_COOLDOWN = 0.5              # 500ms cooldown between swipes
 
+# Volume control constants (circular index finger motion)
+# Tuned for BMW-like intentional gesture - requires deliberate circular motion
+VOLUME_GESTURE_HISTORY = 15       # More history for better circle detection
+VOLUME_MIN_RADIUS = 0.05          # Larger radius required to filter noise
+VOLUME_ANGLE_THRESHOLD = 1.0      # ~57 degrees per step - more intentional
+VOLUME_COOLDOWN = 0.12            # Slightly slower for controlled adjustment
+
+# Thumb skip gesture constants (thumb extended left/right for media skip)
+THUMB_CMC = 1                     # Thumb base (carpometacarpal)
+THUMB_MCP = 2                     # Thumb knuckle
+THUMB_SKIP_THRESHOLD = 0.08       # How far thumb must extend beyond palm
+THUMB_SKIP_COOLDOWN = 0.5         # 500ms between skips to prevent rapid fire
+
 # Pinch thresholds (normalized by hand size)
 # Stricter threshold so fingers must be closer to trigger
 PINCH_THRESHOLD = 0.14     # Reduced from 0.18 - requires closer pinch
@@ -985,6 +998,282 @@ class SwipeDetector:
         """Whether swipe gesture is currently active."""
         return self._is_gesture_active
 
+
+# =============================================================================
+# VOLUME GESTURE DETECTOR (Circular Motion)
+# =============================================================================
+
+class VolumeGestureDetector:
+    """Detects circular motion of the index finger to control volume.
+    
+    Gesture: Rotate index finger in a circle ("air dial").
+    - Clockwise: Increase volume
+    - Counter-Clockwise: Decrease volume
+    """
+    
+    def __init__(self, 
+                 history_size: int = VOLUME_GESTURE_HISTORY,
+                 min_radius: float = VOLUME_MIN_RADIUS,
+                 angle_threshold: float = VOLUME_ANGLE_THRESHOLD,
+                 cooldown: float = VOLUME_COOLDOWN):
+        self.history_size = history_size
+        self.min_radius = min_radius
+        self.angle_threshold = angle_threshold
+        self.cooldown = cooldown
+        
+        self._history = []  # List of (x, y) tuples
+        self._last_trigger_time = 0.0
+        self._total_angle = 0.0
+        self._is_active = False
+        
+    def update(self, landmarks: Optional[List], current_time: float) -> Optional[str]:
+        """Update state and return volume action if triggered.
+        
+        Returns:
+            'up', 'down', or None
+        """
+        if landmarks is None:
+            self._history.clear()
+            self._total_angle = 0.0
+            self._is_active = False
+            return None
+            
+        # Track index fingertip
+        index_tip = landmarks[INDEX_TIP]
+        point = (index_tip.x, index_tip.y)
+        
+        self._history.append(point)
+        if len(self._history) > self.history_size:
+            self._history.pop(0)
+            
+        # Need enough history
+        if len(self._history) < self.history_size:
+            self._is_active = False
+            return None
+            
+        # Check cooldown
+        if current_time - self._last_trigger_time < self.cooldown:
+            return None
+            
+        # Calculate centroid
+        cx = sum(p[0] for p in self._history) / len(self._history)
+        cy = sum(p[1] for p in self._history) / len(self._history)
+        
+        # Check radius consistency (is it a circle?)
+        radii = [math.sqrt((p[0]-cx)**2 + (p[1]-cy)**2) for p in self._history]
+        mean_radius = sum(radii) / len(radii)
+        
+        # Must be large enough circle
+        if mean_radius < self.min_radius:
+            self._total_angle = 0.0
+            self._is_active = False
+            return None
+            
+        # Standard deviation of radius
+        variance = sum((r - mean_radius)**2 for r in radii) / len(radii)
+        std_dev = math.sqrt(variance)
+        
+        # If variance is too high relative to radius, it's not a circle (it's a line/blob)
+        if std_dev / mean_radius > 0.4:  # Allow 40% variance (spirals are okay)
+            self._total_angle = 0.0
+            self._is_active = False
+            return None
+            
+        # Calculate accumulated angle change
+        angles = [math.atan2(p[1]-cy, p[0]-cx) for p in self._history]
+        
+        total_delta = 0.0
+        for i in range(1, len(angles)):
+            delta = angles[i] - angles[i-1]
+            # Handle wrap-around
+            if delta > math.pi:
+                delta -= 2 * math.pi
+            elif delta < -math.pi:
+                delta += 2 * math.pi
+            total_delta += delta
+            
+        self._total_angle = total_delta
+        self._is_active = abs(total_delta) > 1.0  # Visual feedback active
+        
+        # Trigger if threshold reached
+        if abs(total_delta) > self.angle_threshold:
+            self._last_trigger_time = current_time
+            # Reset history partially to allow continuous adjustment?
+            # Or just keep history and rely on sliding window?
+            # Sliding window is better.
+            
+            # Reset accumulator to avoid rapid-fire triggers from one huge movement
+            # Actually, standard dial behavior: once threshold reached, click, then need MORE.
+            # But with sliding window, the older points drop off, reducing the angle sum.
+            # So it naturally "resets" as points fall out.
+            # However, to be responsive, maybe we should clear half history?
+            # Let's just return action.
+            
+            if total_delta > 0:
+                # Increasing angle (CW in standard math? No wait.)
+                # Screen Y is down.
+                # Right (1,0) -> 0. Down (0,1) -> PI/2.
+                # 0 -> PI/2 is Clockwise visually.
+                # So Positive Delta = Clockwise = Volume UP
+                return 'up'
+            else:
+                return 'down'
+                
+        return None
+
+    @property
+    def is_active(self) -> bool:
+        return self._is_active
+    
+    @property
+    def progress(self) -> float:
+        """Current rotation progress (-1.0 to 1.0)."""
+        return max(-1.0, min(1.0, self._total_angle / self.angle_threshold))
+
+
+# =============================================================================
+# THUMB SKIP DETECTOR (Media Skip Gesture)
+# =============================================================================
+
+class ThumbSkipDetector:
+    """Detects thumb extended left/right for media skip (like BMW gesture).
+    
+    Gesture: Make a fist with thumb extended outward (like "thumbs up" but sideways).
+    - Thumb pointing right: Skip to next track
+    - Thumb pointing left: Skip to previous track
+    """
+    
+    def __init__(self, 
+                 threshold: float = THUMB_SKIP_THRESHOLD,
+                 cooldown: float = THUMB_SKIP_COOLDOWN):
+        self.threshold = threshold
+        self.cooldown = cooldown
+        self._last_trigger_time = 0.0
+        self._is_active = False
+        self._direction = None  # 'left', 'right', or None
+        
+    def _is_fist_with_thumb(self, landmarks) -> bool:
+        """Check if hand is making a fist with thumb extended.
+        
+        Conditions:
+        1. Index, middle, ring, pinky fingers are curled (tips below MCP)
+        2. Thumb is extended (tip far from palm center)
+        """
+        # Check finger curl: tip should be closer to wrist than pip
+        # Using simplified check: tip.y > pip.y (for natural palm-down orientation)
+        index_tip = landmarks[INDEX_TIP]
+        index_mcp = landmarks[INDEX_MCP]
+        middle_tip = landmarks[MIDDLE_TIP]
+        middle_mcp = landmarks[9]  # Middle MCP
+        
+        # For a fist, the distance from tip to mcp should be small
+        # (fingers curled, tips close to palm)
+        index_mcp_pt = landmarks[INDEX_MCP]
+        wrist = landmarks[WRIST]
+        
+        hand_size = math.sqrt(
+            (index_mcp_pt.x - wrist.x)**2 + (index_mcp_pt.y - wrist.y)**2
+        )
+        if hand_size < 0.01:
+            return False
+            
+        # Check if index and middle are curled (tips close to MCPs)
+        index_curl = math.sqrt(
+            (index_tip.x - index_mcp.x)**2 + (index_tip.y - index_mcp.y)**2
+        ) / hand_size
+        
+        middle_curl = math.sqrt(
+            (middle_tip.x - middle_mcp.x)**2 + (middle_tip.y - middle_mcp.y)**2
+        ) / hand_size
+        
+        # Curled fingers should have low distance from tip to mcp (< 0.25)
+        fingers_curled = index_curl < 0.35 and middle_curl < 0.35
+        
+        # Check thumb is extended (tip far from wrist)
+        thumb_tip = landmarks[THUMB_TIP]
+        thumb_ext = math.sqrt(
+            (thumb_tip.x - wrist.x)**2 + (thumb_tip.y - wrist.y)**2
+        ) / hand_size
+        
+        thumb_extended = thumb_ext > 0.5  # Thumb should be relatively extended
+        
+        return fingers_curled and thumb_extended
+    
+    def _get_thumb_direction(self, landmarks) -> Optional[str]:
+        """Determine if thumb is pointing left or right relative to hand.
+        
+        Uses thumb tip position relative to index MCP (palm center reference).
+        """
+        thumb_tip = landmarks[THUMB_TIP]
+        index_mcp = landmarks[INDEX_MCP]
+        wrist = landmarks[WRIST]
+        
+        # Calculate hand size for normalization
+        hand_size = math.sqrt(
+            (index_mcp.x - wrist.x)**2 + (index_mcp.y - wrist.y)**2
+        )
+        if hand_size < 0.01:
+            return None
+            
+        # Horizontal offset of thumb tip from index MCP
+        # In camera view: positive x = right side of image
+        horizontal_offset = (thumb_tip.x - index_mcp.x) / hand_size
+        
+        # Threshold for direction detection
+        if horizontal_offset > self.threshold:
+            return 'right'
+        elif horizontal_offset < -self.threshold:
+            return 'left'
+        return None
+        
+    def update(self, landmarks: Optional[List], current_time: float) -> Optional[str]:
+        """Update state and return skip action if triggered.
+        
+        Returns:
+            'next', 'prev', or None
+        """
+        if landmarks is None:
+            self._is_active = False
+            self._direction = None
+            return None
+            
+        # Check cooldown
+        if current_time - self._last_trigger_time < self.cooldown:
+            return None
+            
+        # Check if making fist with thumb extended
+        if not self._is_fist_with_thumb(landmarks):
+            self._is_active = False
+            self._direction = None
+            return None
+            
+        # Get thumb direction
+        direction = self._get_thumb_direction(landmarks)
+        if direction is None:
+            self._is_active = False
+            self._direction = None
+            return None
+            
+        self._is_active = True
+        self._direction = direction
+        
+        # Trigger action
+        self._last_trigger_time = current_time
+        
+        if direction == 'right':
+            return 'next'
+        elif direction == 'left':
+            return 'prev'
+        return None
+    
+    @property
+    def is_active(self) -> bool:
+        return self._is_active
+    
+    @property
+    def direction(self) -> Optional[str]:
+        return self._direction
+
 class LowPassFilter:
     """Simple exponential low-pass filter for real-time signal smoothing."""
     
@@ -1610,6 +1899,52 @@ class CursorController:
             
         except Exception as e:
             print(f"Failed to switch space right: {e}")
+            
+    def volume_up(self):
+        """Increase system volume using pynput Media Keys.
+        
+        Triggers native macOS bezel (HUD).
+        """
+        try:
+            from pynput.keyboard import Key, Controller
+            keyboard = Controller()
+            keyboard.press(Key.media_volume_up)
+            keyboard.release(Key.media_volume_up)
+        except Exception as e:
+            print(f"Failed to increase volume: {e}")
+
+    def volume_down(self):
+        """Decrease system volume using pynput Media Keys.
+        
+        Triggers native macOS bezel (HUD).
+        """
+        try:
+            from pynput.keyboard import Key, Controller
+            keyboard = Controller()
+            keyboard.press(Key.media_volume_down)
+            keyboard.release(Key.media_volume_down)
+        except Exception as e:
+            print(f"Failed to decrease volume: {e}")
+    
+    def media_next(self):
+        """Skip to next track using pynput Media Keys."""
+        try:
+            from pynput.keyboard import Key, Controller
+            keyboard = Controller()
+            keyboard.press(Key.media_next)
+            keyboard.release(Key.media_next)
+        except Exception as e:
+            print(f"Failed to skip next: {e}")
+    
+    def media_prev(self):
+        """Skip to previous track using pynput Media Keys."""
+        try:
+            from pynput.keyboard import Key, Controller
+            keyboard = Controller()
+            keyboard.press(Key.media_previous)
+            keyboard.release(Key.media_previous)
+        except Exception as e:
+            print(f"Failed to skip prev: {e}")
     
     @property
     def is_button_down(self) -> bool:
@@ -1778,6 +2113,46 @@ def draw_swipe_indicator(
         cv2.line(frame, index_pt, middle_pt, (150, 150, 150), 1)
 
 
+def draw_volume_indicator(
+    frame: np.ndarray, 
+    landmarks: List,
+    is_active: bool,
+    progress: float,
+    frame_width: int, 
+    frame_height: int
+):
+    """Draw visual indicator for volume gesture (circular motion).
+    
+    Shows a circular dial around the index finger.
+    """
+    index_tip = landmarks[INDEX_TIP]
+    cx, cy = int(index_tip.x * frame_width), int(index_tip.y * frame_height)
+    
+    if is_active:
+        # Draw dynamic dial
+        radius = 30
+        
+        # Background ring
+        cv2.circle(frame, (cx, cy), radius, (100, 100, 100), 2)
+        
+        # Progress arc
+        start_angle = -90
+        end_angle = start_angle + int(progress * 360)
+        
+        color = (0, 255, 255) if progress > 0 else (255, 100, 0)
+        
+        # Draw arc
+        cv2.ellipse(frame, (cx, cy), (radius, radius), 0, start_angle, end_angle, color, 4)
+        
+        # Label
+        label = "VOL +" if progress > 0 else "VOL -"
+        cv2.putText(frame, label, (cx - 25, cy - 35), 
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+    else:
+        # Subtle hint when not active? No to avoid clutter.
+        pass
+
+
 # =============================================================================
 # MAIN APPLICATION
 # =============================================================================
@@ -1872,6 +2247,20 @@ def main():
         finger_threshold=FINGER_TOGETHER_THRESHOLD,
         swipe_distance=SWIPE_TRIGGER_DISTANCE,
         cooldown=SWIPE_COOLDOWN
+    )
+    
+    print("Initializing volume gesture detector...")
+    volume_detector = VolumeGestureDetector(
+        history_size=VOLUME_GESTURE_HISTORY,
+        min_radius=VOLUME_MIN_RADIUS,
+        angle_threshold=VOLUME_ANGLE_THRESHOLD,
+        cooldown=VOLUME_COOLDOWN
+    )
+    
+    print("Initializing thumb skip detector...")
+    thumb_skip_detector = ThumbSkipDetector(
+        threshold=THUMB_SKIP_THRESHOLD,
+        cooldown=THUMB_SKIP_COOLDOWN
     )
     
     # Initialize performance management
@@ -2017,6 +2406,31 @@ def main():
                     cursor.switch_space_right()
                     swipe_count += 1
                     print(f"Swipe Right #{swipe_count} (Switch Desktop)")
+                
+                # Check for volume gesture (circular motion)
+                # Only check if not swiping/pinching to avoid conflict
+                if not swipe_detector.is_active and not pinch_detector.is_dragging:
+                    volume_action = volume_detector.update(landmarks, current_time)
+                    if volume_action == 'up':
+                        cursor.volume_up()
+                        print("Volume UP")
+                    elif volume_action == 'down':
+                        cursor.volume_down()
+                        print("Volume DOWN")
+                else:
+                    # Reset volume detector if other gestures active
+                    volume_detector.update(None, current_time)
+                
+                # Check for thumb skip gesture (fist + thumb extended left/right)
+                # Only check if not doing other gestures
+                if not swipe_detector.is_active and not pinch_detector.is_dragging:
+                    skip_action = thumb_skip_detector.update(landmarks, current_time)
+                    if skip_action == 'next':
+                        cursor.media_next()
+                        print("Media: NEXT TRACK ⏭")
+                    elif skip_action == 'prev':
+                        cursor.media_prev()
+                        print("Media: PREV TRACK ⏮")
             else:
                 # Reuse cached results from last processed frame
                 pointer = last_pointer
@@ -2180,6 +2594,14 @@ def main():
                     draw_swipe_indicator(
                         frame, landmarks,
                         swipe_detector.is_active,
+                        actual_width, actual_height
+                    )
+                    
+                    # Draw volume indicator (circular motion)
+                    draw_volume_indicator(
+                        frame, landmarks,
+                        volume_detector.is_active,
+                        volume_detector.progress,
                         actual_width, actual_height
                     )
                 
