@@ -6,15 +6,15 @@ import PackageDescription
 let package = Package(
     name: "AirTouchApp",
     platforms: [
-        .macOS(.v14)  // macOS 14 Sonoma for latest SwiftUI features
+        .macOS(.v14), // macOS 14 Sonoma for latest SwiftUI features
     ],
     products: [
-        .executable(name: "AirTouchApp", targets: ["AirTouchApp"])
+        .executable(name: "AirTouchApp", targets: ["AirTouchApp"]),
     ],
     targets: [
         .executableTarget(
             name: "AirTouchApp",
             path: "AirTouchApp"
-        )
+        ),
     ]
 )

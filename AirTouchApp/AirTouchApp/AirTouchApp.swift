@@ -17,16 +17,16 @@
  *   - Clean Python process management
  */
 
-import SwiftUI
 import AppKit
 import ApplicationServices
+import SwiftUI
 
 // MARK: - App Entry Point
 
 @main
 struct AirTouchApp: App {
     @StateObject private var appState = AppState()
-    
+
     var body: some Scene {
         // Menu bar only - no dock icon, no main window
         MenuBarExtra {
@@ -36,7 +36,7 @@ struct AirTouchApp: App {
             MenuBarIcon(isActive: appState.isRunning, hasError: appState.hasError)
         }
         .menuBarExtraStyle(.menu)
-        
+
         // Onboarding window (shown on first run)
         Window("Welcome to AirTouch", id: "onboarding") {
             OnboardingView(isPresented: $appState.showOnboarding, appState: appState)
@@ -53,12 +53,12 @@ struct AirTouchApp: App {
 struct MenuBarIcon: View {
     let isActive: Bool
     let hasError: Bool
-    
+
     var body: some View {
         Image(systemName: iconName)
             .symbolRenderingMode(.hierarchical)
     }
-    
+
     private var iconName: String {
         if hasError {
             return "hand.raised.slash"
@@ -75,33 +75,33 @@ struct MenuBarIcon: View {
 /// The dropdown menu content
 struct MenuBarView: View {
     @EnvironmentObject var appState: AppState
-    
+
     var body: some View {
         // Toggle control
         Toggle("Enable AirTouch", isOn: $appState.isEnabled)
             .toggleStyle(.switch)
             .disabled(!appState.hasAccessibilityPermission)
-        
+
         Divider()
-        
+
         // Status section
         statusSection
-        
+
         Divider()
-        
+
         // Permission warning if needed
         if !appState.hasAccessibilityPermission {
             permissionSection
             Divider()
         }
-        
+
         // Quit
         Button("Quit AirTouch") {
             appState.quit()
         }
         .keyboardShortcut("q")
     }
-    
+
     private var statusSection: some View {
         Group {
             if appState.hasError {
@@ -116,7 +116,7 @@ struct MenuBarView: View {
             }
         }
     }
-    
+
     private var permissionSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             // Clear, calm explanation
@@ -124,12 +124,12 @@ struct MenuBarView: View {
                 .font(.caption)
                 .fontWeight(.medium)
                 .foregroundColor(.orange)
-            
+
             Text("AirTouch needs permission to move the cursor on your behalf. This is a macOS security feature.")
                 .font(.caption2)
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            
+
             // Action buttons
             HStack(spacing: 8) {
                 Button("Open Settings") {
@@ -137,7 +137,7 @@ struct MenuBarView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                
+
                 Button("Recheck") {
                     appState.checkAccessibilityPermission()
                 }
@@ -156,7 +156,7 @@ struct MenuBarView: View {
 @MainActor
 class AppState: ObservableObject {
     // MARK: Published Properties
-    
+
     @Published var isEnabled: Bool = false {
         didSet {
             if isEnabled != oldValue {
@@ -164,12 +164,12 @@ class AppState: ObservableObject {
             }
         }
     }
-    
+
     @Published private(set) var isRunning: Bool = false
     @Published private(set) var hasError: Bool = false
     @Published private(set) var errorMessage: String = ""
     @Published private(set) var hasAccessibilityPermission: Bool = false
-    
+
     /// Controls whether the onboarding window is shown
     @Published var showOnboarding: Bool = false {
         didSet {
@@ -181,71 +181,71 @@ class AppState: ObservableObject {
             }
         }
     }
-    
+
     // MARK: Private Properties
-    
+
     private var pythonProcess: Process?
     private var outputPipe: Pipe?
     private let enginePath: String
     private static let hasCompletedOnboardingKey = "hasCompletedOnboarding"
-    
+
     // MARK: Initialization
-    
+
     init() {
         // Determine the path to the Python engine
         // In development: relative to the AirTouch directory
         // In production: bundled with the app
-        self.enginePath = Self.findEnginePath()
-        
+        enginePath = Self.findEnginePath()
+
         // Check initial permission state
         checkAccessibilityPermission()
-        
+
         // Set up termination handler
         setupTerminationHandler()
-        
+
         // Set up foreground observer to re-check permission when app activates
         // This handles the case where user returns from System Settings
         setupForegroundObserver()
-        
+
         // Check if first run
         checkFirstRun()
     }
-    
+
     // MARK: Public Methods
-    
+
     /// Check if accessibility permission is granted
     /// Also handles permission revocation by stopping the engine
     func checkAccessibilityPermission() {
         let wasGranted = hasAccessibilityPermission
         hasAccessibilityPermission = AXIsProcessTrusted()
-        
+
         if hasAccessibilityPermission {
             clearError()
-        } else if wasGranted && isRunning {
+        } else if wasGranted, isRunning {
             // Permission was revoked while running - stop immediately
             stopEngine()
             isEnabled = false
             setError("Permission was revoked. Please re-enable in System Settings.")
         }
     }
-    
+
     /// Open System Settings to Accessibility pane
     func openAccessibilitySettings() {
         let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
         NSWorkspace.shared.open(url)
-        
+
         // Start polling for permission grant
         startPermissionPolling()
     }
-    
+
     /// Quit the application
     func quit() {
         stopEngine()
         NSApplication.shared.terminate(nil)
     }
-    
+
     // MARK: Private Methods - Toggle Handling
-    
+
     private func handleToggle() {
         if isEnabled {
             startEngine()
@@ -253,9 +253,9 @@ class AppState: ObservableObject {
             stopEngine()
         }
     }
-    
+
     // MARK: Private Methods - Engine Management
-    
+
     private func startEngine() {
         // Pre-flight checks
         guard hasAccessibilityPermission else {
@@ -263,39 +263,46 @@ class AppState: ObservableObject {
             isEnabled = false
             return
         }
-        
+
         guard FileManager.default.fileExists(atPath: enginePath) else {
             setError("Engine not found at: \(enginePath)")
             isEnabled = false
             return
         }
-        
+
         // Create process
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         process.arguments = [enginePath, "--headless"]
         process.currentDirectoryURL = URL(fileURLWithPath: enginePath).deletingLastPathComponent()
-        
+
         // Set up output capture
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
-        
+
         // Handle output asynchronously
         pipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
             if let output = String(data: data, encoding: .utf8), !output.isEmpty {
+                // Parse status messages
+                if output.contains("STATUS:HAND_DETECTED") {
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(name: .onHandDetected, object: nil)
+                    }
+                }
+
                 print("[Engine] \(output)", terminator: "")
             }
         }
-        
+
         // Handle termination
         process.terminationHandler = { [weak self] proc in
             DispatchQueue.main.async {
                 self?.handleEngineTermination(exitCode: proc.terminationStatus)
             }
         }
-        
+
         // Launch
         do {
             try process.run()
@@ -309,16 +316,16 @@ class AppState: ObservableObject {
             isEnabled = false
         }
     }
-    
+
     private func stopEngine() {
         guard let process = pythonProcess, process.isRunning else {
             isRunning = false
             return
         }
-        
+
         // Send SIGTERM for graceful shutdown
         process.terminate()
-        
+
         // Wait briefly for graceful shutdown
         DispatchQueue.global().asyncAfter(deadline: .now() + 2.0) { [weak self] in
             if process.isRunning {
@@ -331,15 +338,15 @@ class AppState: ObservableObject {
                 self?.isRunning = false
             }
         }
-        
+
         print("[AirTouch] Engine stop requested")
     }
-    
+
     private func handleEngineTermination(exitCode: Int32) {
         pythonProcess = nil
         outputPipe = nil
         isRunning = false
-        
+
         if isEnabled {
             // Unexpected termination while enabled
             if exitCode != 0 {
@@ -347,12 +354,12 @@ class AppState: ObservableObject {
             }
             isEnabled = false
         }
-        
+
         print("[AirTouch] Engine terminated with exit code: \(exitCode)")
     }
-    
+
     // MARK: Private Methods - Permission Polling
-    
+
     private func startPermissionPolling() {
         // Poll every 2 seconds for permission grant
         Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] timer in
@@ -361,31 +368,31 @@ class AppState: ObservableObject {
                     timer.invalidate()
                     return
                 }
-                
+
                 self.checkAccessibilityPermission()
-                
+
                 if self.hasAccessibilityPermission {
                     timer.invalidate()
                 }
             }
         }
     }
-    
+
     // MARK: Private Methods - Error Handling
-    
+
     private func setError(_ message: String) {
         hasError = true
         errorMessage = message
         print("[AirTouch] Error: \(message)")
     }
-    
+
     private func clearError() {
         hasError = false
         errorMessage = ""
     }
-    
+
     // MARK: Private Methods - Setup
-    
+
     private func setupTerminationHandler() {
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
@@ -397,7 +404,7 @@ class AppState: ObservableObject {
             }
         }
     }
-    
+
     /// Re-check permission when app returns to foreground
     /// Handles the case where user grants permission in System Settings
     private func setupForegroundObserver() {
@@ -411,16 +418,16 @@ class AppState: ObservableObject {
             }
         }
     }
-    
+
     /// Check if this is the first run and show onboarding if needed
     private func checkFirstRun() {
         let hasCompleted = UserDefaults.standard.bool(forKey: Self.hasCompletedOnboardingKey)
-        
+
         if !hasCompleted {
             // Show onboarding after a short delay to let the app fully initialize
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                 self?.showOnboarding = true
-                
+
                 // Open the onboarding window
                 if let window = NSApplication.shared.windows.first(where: { $0.title == "Welcome to AirTouch" }) {
                     window.makeKeyAndOrderFront(nil)
@@ -429,20 +436,20 @@ class AppState: ObservableObject {
             }
         }
     }
-    
+
     /// Mark onboarding as completed
     func completeOnboarding() {
         UserDefaults.standard.set(true, forKey: Self.hasCompletedOnboardingKey)
         showOnboarding = false
     }
-    
+
     /// Reset onboarding (for testing)
     func resetOnboarding() {
         UserDefaults.standard.removeObject(forKey: Self.hasCompletedOnboardingKey)
     }
-    
+
     // MARK: Private Methods - Path Resolution
-    
+
     private static func findEnginePath() -> String {
         // Check multiple possible locations
         let candidates = [
@@ -453,23 +460,23 @@ class AppState: ObservableObject {
             // Bundled in app
             Bundle.main.path(forResource: "main", ofType: "py") ?? "",
         ]
-        
+
         for candidate in candidates {
             let path = (candidate as NSString).expandingTildeInPath
             let absolutePath: String
-            
+
             if path.hasPrefix("/") {
                 absolutePath = path
             } else {
                 // Resolve relative to current directory
                 absolutePath = FileManager.default.currentDirectoryPath + "/" + path
             }
-            
+
             if FileManager.default.fileExists(atPath: absolutePath) {
                 return absolutePath
             }
         }
-        
+
         // Default fallback
         return "/Users/linkalphx/AirTouch/main.py"
     }
@@ -489,3 +496,7 @@ class AppState: ObservableObject {
  * <key>NSCameraUsageDescription</key>
  * <string>AirTouch uses the camera for hand tracking to control the mouse.</string>
  */
+
+extension Notification.Name {
+    static let onHandDetected = Notification.Name("onHandDetected")
+}
