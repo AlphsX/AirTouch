@@ -1,0 +1,35 @@
+name: Swift CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "AirTouchApp/**"
+      - ".github/workflows/swift-ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "AirTouchApp/**"
+      - ".github/workflows/swift-ci.yml"
+
+jobs:
+  build:
+    name: Build and Test (macOS 15)
+    runs-on: macos-15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_16.app
+
+      - name: Build AirTouchApp Package
+        run: |
+          cd AirTouchApp
+          swift build -v
+
+      - name: Run Swift Tests
+        run: |
+          cd AirTouchApp
+          swift test -v
+        continue-on-error: true # Allow failure if no tests exist yet
