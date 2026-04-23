@@ -3,7 +3,7 @@
 
 # Computer vision and webcam capture
 # Computer vision and webcam capture
-opencv-python>=4.13.0
+opencv-python>=4.13.0.92
 
 # Hand tracking (Google MediaPipe)
 # Note: Requires Python 3.9-3.12 (doesn't support 3.13 yet)
