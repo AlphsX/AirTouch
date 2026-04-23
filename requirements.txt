@@ -7,7 +7,7 @@ opencv-python>=4.13.0
 
 # Hand tracking (Google MediaPipe)
 # Note: Requires Python 3.9-3.12 (doesn't support 3.13 yet)
-mediapipe>=0.10.32
+mediapipe>=0.10.33
 
 # Mouse control (cross-platform)
 pynput>=1.8.1
